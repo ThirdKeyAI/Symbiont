@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The OpenAPI document describes `AgentId` as a UUID string and lists
   `AgentState` as a schema of its own.
 
+### Fixed
+- `symbi up --http.token env:VAR` now reads the token from the environment
+  variable `VAR`, as the flag's help text says. The flag value was used
+  verbatim, so the bearer token was the literal text `env:VAR`. A variable
+  that is unset or empty stops startup with an error, and the startup hint
+  shows `$VAR` instead of the token's value.
+
 ## [3.0.0] - 2026-10-27
 
 ### Fixed

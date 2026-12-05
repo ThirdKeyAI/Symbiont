@@ -140,8 +140,14 @@ pub async fn run(matches: &ArgMatches) {
 
     // Determine the authentication token to use
     let auth_token = if let Some(token) = http_token {
-        // User provided a token explicitly
-        token.clone()
+        // User provided a token explicitly, or named the variable that holds it
+        match resolve_http_token(token) {
+            Ok(resolved) => resolved,
+            Err(message) => {
+                eprintln!("✗ {}", message);
+                std::process::exit(1);
+            }
+        }
     } else if !Path::new("symbi.toml").exists() && !Path::new("symbi.quick.toml").exists() {
         // No config exists, create one with generated token
         match create_quick_config(None) {
@@ -258,7 +264,12 @@ pub async fn run(matches: &ArgMatches) {
     }
 
     println!("\n📝 Next steps:");
-    println!("  • Test webhook: curl -H \"Authorization: Bearer {}\" http://localhost:{}/webhook -d '{{\"test\":true}}'", auth_token, http_port);
+    // Show the variable, not its value, when the token came from the environment.
+    let token_hint = match http_token.and_then(|token| token.strip_prefix("env:")) {
+        Some(variable) => format!("${}", variable),
+        None => auth_token.clone(),
+    };
+    println!("  • Test webhook: curl -H \"Authorization: Bearer {}\" http://localhost:{}/webhook -d '{{\"test\":true}}'", token_hint, http_port);
     println!("  • View status: symbi status");
     println!("  • View logs: symbi logs -f");
     println!("\nPress Ctrl+C to stop the runtime");
@@ -843,6 +854,20 @@ pub async fn run(matches: &ArgMatches) {
 }
 
 /// Generate a cryptographically secure random token
+/// Resolve the `--http.token` value: `env:VAR` names the environment variable
+/// that holds the token; anything else is the token itself.
+fn resolve_http_token(raw: &str) -> Result<String, String> {
+    let Some(variable) = raw.strip_prefix("env:") else {
+        return Ok(raw.to_string());
+    };
+    match std::env::var(variable) {
+        Ok(value) if !value.is_empty() => Ok(value),
+        _ => Err(format!(
+            "--http.token env:{variable}: environment variable {variable:?} is not set or is empty"
+        )),
+    }
+}
+
 fn generate_secure_token() -> String {
     use std::io::Read;
     let mut bytes = [0u8; 24];
@@ -1106,6 +1131,40 @@ fn scan_agents_directory() -> Vec<String> {
     }
 
     agents
+}
+
+#[cfg(test)]
+mod http_token_tests {
+    use super::resolve_http_token;
+
+    #[test]
+    fn literal_token_is_used_as_given() {
+        assert_eq!(
+            resolve_http_token("s3cret-value"),
+            Ok("s3cret-value".into())
+        );
+    }
+
+    #[test]
+    fn env_reference_reads_the_named_variable() {
+        std::env::set_var("SYMBI_TEST_HTTP_TOKEN_SET", "from-environment");
+        assert_eq!(
+            resolve_http_token("env:SYMBI_TEST_HTTP_TOKEN_SET"),
+            Ok("from-environment".into())
+        );
+    }
+
+    #[test]
+    fn env_reference_to_a_missing_or_empty_variable_is_refused() {
+        let missing = resolve_http_token("env:SYMBI_TEST_HTTP_TOKEN_MISSING");
+        assert!(missing
+            .unwrap_err()
+            .contains("SYMBI_TEST_HTTP_TOKEN_MISSING"));
+
+        std::env::set_var("SYMBI_TEST_HTTP_TOKEN_EMPTY", "");
+        assert!(resolve_http_token("env:SYMBI_TEST_HTTP_TOKEN_EMPTY").is_err());
+        assert!(resolve_http_token("env:").is_err());
+    }
 }
 
 #[cfg(all(test, feature = "cron"))]

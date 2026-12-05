@@ -28,6 +28,7 @@ SCRIPTS = {
     'test-filesystem-grants.py', 'test-source-broker.py', 'test-git-source.py',
     'test-landlock-managed.py', 'test-landlock-supervision.py',
     'test-landlock-boundary.py', 'file_grant_backend.py', 'git_snapshot_observer.py',
+    'container_fixture_profile.py', 'test_container_fixture_profile.py',
     'worker_origin_observer.py', 'test-cron-occurrences.py',
     'test-direct-inference.py', 'test-workflow-execution.py', 'test-shell-governance.py',
     'containment_probe.py', 'test-containment-evidence.py',
