@@ -38,6 +38,33 @@ Required only if you install via `cargo install` or build the repository yoursel
 
 > **Note:** Vector search is built in. Symbi ships with [LanceDB](https://lancedb.com/) as an embedded vector database -- no external service required.
 
+### Platform support
+
+Linux is the reference platform. The macOS and Windows binaries are compiled for
+every release, but CI runs the test suites, including every sandbox test, on
+Linux only.
+
+| Capability | Linux | macOS (ARM64) |
+|------------|-------|---------------|
+| `landlock` (native workers) | Yes, with Landlock ABI 6+ | No |
+| `tier1` (Docker) | Yes | Yes, with a running Docker daemon |
+| `tier2` (gVisor) | Yes, with `runsc` | No |
+| `tier3` (Firecracker) | Yes, with `/dev/kvm` | No |
+| `tier0` (no sandbox, development only) | Yes | Yes |
+| [Source queries](source-queries.md), [filesystem grants](filesystem-grants.md) and [file publication recovery](file-publication-recovery.md) | Yes | No |
+| `dev-agent` profile with Landlock | Yes | No |
+
+**macOS.** Keep the default `tier1`: agent commands then run in Linux containers
+through Docker. There is no native macOS sandbox. A project that selects
+`landlock` is rejected by `symbi doctor` and when a command is validated; nothing
+falls back to unconfined host execution. Source queries, filesystem grants and
+file publication recovery depend on a Linux-only file broker, so they are
+unavailable on every tier. Policy evaluation, approvals and audit journals are
+not tied to the sandbox backend and contain no Linux-only code.
+
+**Windows.** Governed execution is not supported. `symbi run`, registered HTTP
+and scheduled agent runs, audit journals and container supervision require Unix.
+
 ---
 
 ## Installation
@@ -73,7 +100,8 @@ The shell installer supports the Linux and macOS targets; use the ZIP archive on
 Follow [release verification](release-verification.md) to check the signed checksum
 manifest, source commit and archive before adding the binary to `PATH`.
 
-Installing a macOS or Windows binary does not provide Landlock isolation.
+Installing a macOS or Windows binary does not provide Landlock isolation; see
+[platform support](#platform-support) for what each system can run.
 Landlock requires Linux ABI 6+, seccomp, unprivileged user/mount/network namespaces,
 cgroup v2 delegation and a systemd user manager. Select it per project with
 `symbi init --sandbox landlock`; see [Linux setup](landlock-development.md).

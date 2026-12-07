@@ -89,7 +89,7 @@ graph TB
     H --> H1
 ```
 
-> **Jede Host-Isolationsstufe — landlock, Docker, gVisor und Firecracker — wird im OSS-Runtime ausgeliefert.** Betreiber waehlen die Stufe pro Agent ueber den DSL-Block `with { sandbox = ... }` oder setzen einen Projekt-Standard via `[sandbox] tier = "..."` in `symbiont.toml`. E2B ist ausschliesslich ueber DSL Opt-in (`with { sandbox = "e2b" }`) und wird absichtlich nicht als `[sandbox] tier`-Wert angeboten.
+> **Jede Host-Isolationsstufe — landlock, Docker, gVisor und Firecracker — wird im OSS-Runtime ausgeliefert.** Betreiber waehlen die Stufe pro Agent ueber den DSL-Block `with { sandbox = ... }` oder setzen einen Projekt-Standard via `[sandbox] tier = "..."` in `symbiont.toml`. E2B ist ausschliesslich ueber DSL Opt-in (`with { sandbox = "e2b" }`) und wird absichtlich nicht als `[sandbox] tier`-Wert angeboten. Welche Stufen ein Host ausfuehren kann, haengt vom Betriebssystem ab; siehe [Plattformunterstuetzung](getting-started.md#platform-support).
 >
 > Starke Isolation ist eine Grundlage, kein Upsell. Die Stufen bleiben im
 > Open-Source-Runtime, damit die Community die Grenze, auf die sie sich verlaesst,

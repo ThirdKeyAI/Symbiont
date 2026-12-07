@@ -31,6 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that is unset or empty stops startup with an error, and the startup hint
   shows `$VAR` instead of the token's value.
 
+### Documentation
+
+- Add a platform support section to the getting-started guide, in English and
+  all five translations: which sandbox tiers and file broker features run on
+  Linux and on macOS, and what is unsupported on Windows. The README and the
+  security model link to it.
+
 ## [3.0.0] - 2026-10-27
 
 ### Fixed

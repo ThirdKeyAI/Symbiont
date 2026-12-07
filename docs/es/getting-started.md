@@ -40,6 +40,26 @@ Requerido solo si instalas via `cargo install` o construyes el repositorio tu mi
 
 > **Nota:** La busqueda vectorial esta integrada. Symbi incluye [LanceDB](https://lancedb.com/) como base de datos vectorial embebida -- no se necesita ningun servicio externo.
 
+<a id="platform-support"></a>
+
+### Compatibilidad de plataformas
+
+Linux es la plataforma de referencia. Los binarios de macOS y Windows se compilan en cada versión, pero la CI ejecuta las suites de pruebas, incluidas todas las pruebas de sandbox, solo en Linux.
+
+| Capacidad | Linux | macOS (ARM64) |
+|-----------|-------|---------------|
+| `landlock` (workers nativos) | Sí, con Landlock ABI 6+ | No |
+| `tier1` (Docker) | Sí | Sí, con un daemon de Docker en ejecución |
+| `tier2` (gVisor) | Sí, con `runsc` | No |
+| `tier3` (Firecracker) | Sí, con `/dev/kvm` | No |
+| `tier0` (sin sandbox, solo desarrollo) | Sí | Sí |
+| [Consultas de código fuente](/source-queries), [concesiones del sistema de archivos](/filesystem-grants) y [recuperación de publicación de archivos](/file-publication-recovery) (en inglés) | Sí | No |
+| Perfil `dev-agent` con Landlock | Sí | No |
+
+**macOS.** Mantén el valor predeterminado `tier1`: los comandos de los agentes se ejecutan entonces en contenedores Linux mediante Docker. No existe un sandbox nativo para macOS. Un proyecto que selecciona `landlock` es rechazado por `symbi doctor` y al validar un comando; nada recurre a la ejecución sin confinamiento en el host. Las consultas de código fuente, las concesiones del sistema de archivos y la recuperación de publicación de archivos dependen de un broker de archivos exclusivo de Linux, por lo que no están disponibles en ningún nivel. La evaluación de políticas, las aprobaciones y los registros de auditoría no dependen del backend de sandbox y no contienen código exclusivo de Linux.
+
+**Windows.** La ejecución gobernada no es compatible. `symbi run`, las ejecuciones de agentes HTTP registradas, las ejecuciones programadas, los registros de auditoría y la supervisión de contenedores requieren Unix.
+
 ---
 
 ## Instalacion

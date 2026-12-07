@@ -98,6 +98,8 @@ symbi --help
 
 仓库安装脚本使用 `sha256sum` 或 `shasum`，在解压前验证 HTTPS 发布清单中的 SHA-256 校验和。它将最新版本安装到 `~/.symbi/bin`，但不执行独立的 Sigstore 身份验证。若需更改安装根目录，请为 `bash` 进程设置 `SYMBI_INSTALL_DIR`。要固定版本，请手动下载指定版本。 [验证 2.0 版本](docs/zh-cn/release-verification.md).
 
+沙箱能力取决于主机。在 macOS 上，智能体在 Docker 层级（`tier1`）下运行；Landlock、gVisor、Firecracker 以及文件代理（file broker）功能需要 Linux。Windows 不支持受治理执行。请参阅[平台支持](docs/zh-cn/getting-started.md#platform-support)。
+
 ### 前提条件
 
 * Docker（推荐）或 Rust 1.89+

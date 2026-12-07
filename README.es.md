@@ -98,6 +98,8 @@ symbi --help
 
 El instalador del repositorio verifica la suma SHA-256 del manifiesto HTTPS antes de extraer, mediante `sha256sum` o `shasum`. Instala la última versión en `~/.symbi/bin`; no realiza la comprobación independiente de identidad Sigstore. Define `SYMBI_INSTALL_DIR` para el proceso `bash` si necesitas otra raíz de instalación. Usa una descarga manual para fijar una versión. [Verificar la versión 2.0](docs/es/release-verification.md).
 
+El sandboxing depende del host. En macOS, los agentes se ejecutan en el nivel Docker (`tier1`); Landlock, gVisor, Firecracker y las funciones del broker de archivos requieren Linux. La ejecución gobernada no es compatible con Windows. Consulta la [compatibilidad de plataformas](docs/es/getting-started.md#platform-support).
+
 ### Prerrequisitos
 
 * Docker (recomendado) o Rust 1.89+

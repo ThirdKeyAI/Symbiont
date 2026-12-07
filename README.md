@@ -191,6 +191,11 @@ root. For a pinned version or signature verification, use the
 [manual release verification guide](docs/release-verification.md). Docker and
 [building from source](#build-from-source) are also available.
 
+Sandboxing depends on the host. On macOS, agents run under the Docker tier
+(`tier1`); Landlock, gVisor, Firecracker and the file broker features need Linux.
+Governed execution is not supported on Windows. See
+[platform support](docs/getting-started.md#platform-support).
+
 Already have a Rust toolchain (1.89+)? Install from crates.io instead:
 
 ```bash

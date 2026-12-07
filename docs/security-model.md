@@ -86,7 +86,7 @@ graph TB
     H --> H1
 ```
 
-> **Every host-isolation tier — landlock, Docker, gVisor, and Firecracker — ships in the OSS runtime.** Operators pick the tier per agent via the DSL `with { sandbox = ... }` block, or set a project default via `[sandbox] tier = "..."` in `symbiont.toml`. E2B is opt-in only via the DSL (`with { sandbox = "e2b" }`) and is intentionally not exposed as an `[sandbox] tier` value.
+> **Every host-isolation tier — landlock, Docker, gVisor, and Firecracker — ships in the OSS runtime.** Operators pick the tier per agent via the DSL `with { sandbox = ... }` block, or set a project default via `[sandbox] tier = "..."` in `symbiont.toml`. E2B is opt-in only via the DSL (`with { sandbox = "e2b" }`) and is intentionally not exposed as an `[sandbox] tier` value. Which tiers a host can run depends on its operating system; see [platform support](getting-started.md#platform-support).
 >
 > Strong isolation is a baseline, not an upsell. The tiers stay in the open-source
 > runtime so the community can read, audit and reproduce the boundary it depends on.

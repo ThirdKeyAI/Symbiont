@@ -85,7 +85,7 @@ graph TB
     H --> H1
 ```
 
-> **Todos los niveles de aislamiento del host — landlock, Docker, gVisor y Firecracker — vienen incluidos en el runtime OSS.** Los operadores eligen el nivel por agente mediante el bloque DSL `with { sandbox = ... }`, o establecen un valor predeterminado del proyecto via `[sandbox] tier = "..."` en `symbiont.toml`. E2B es habilitable unicamente via DSL (`with { sandbox = "e2b" }`) y deliberadamente no se expone como valor de `[sandbox] tier`.
+> **Todos los niveles de aislamiento del host — landlock, Docker, gVisor y Firecracker — vienen incluidos en el runtime OSS.** Los operadores eligen el nivel por agente mediante el bloque DSL `with { sandbox = ... }`, o establecen un valor predeterminado del proyecto via `[sandbox] tier = "..."` en `symbiont.toml`. E2B es habilitable unicamente via DSL (`with { sandbox = "e2b" }`) y deliberadamente no se expone como valor de `[sandbox] tier`. Los niveles que un host puede ejecutar dependen de su sistema operativo; consulta la [compatibilidad de plataformas](getting-started.md#platform-support).
 >
 > El aislamiento fuerte es una base, no una venta adicional. Los niveles permanecen
 > en el runtime de codigo abierto para que la comunidad pueda leer, auditar y

@@ -98,6 +98,8 @@ symbi --help
 
 リポジトリのインストーラーは、展開前に HTTPS のリリース一覧に記載された SHA-256 を `sha256sum` または `shasum` で検証します。最新版を `~/.symbi/bin` にインストールしますが、独立した Sigstore ID 検証は行いません。インストール先のルートを変える場合は `bash` プロセスに `SYMBI_INSTALL_DIR` を設定してください。バージョンを固定する場合は手動でダウンロードします。 [2.0 リリースの検証](docs/ja/release-verification.md).
 
+サンドボックスはホストに依存します。macOS では、エージェントは Docker ティア（`tier1`）で実行されます。Landlock、gVisor、Firecracker、およびファイルブローカーの機能には Linux が必要です。Windows ではガバナンス下の実行はサポートされていません。[プラットフォームのサポート](docs/ja/getting-started.md#platform-support)を参照してください。
+
 ### 前提条件
 
 * Docker（推奨）または Rust 1.89+

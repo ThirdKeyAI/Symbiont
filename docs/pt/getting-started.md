@@ -40,6 +40,26 @@ Necessário apenas se você instalar via `cargo install` ou compilar o repositó
 
 > **Nota:** A busca vetorial é integrada. O Symbi inclui o [LanceDB](https://lancedb.com/) como banco de dados vetorial embutido -- nenhum serviço externo é necessário.
 
+<a id="platform-support"></a>
+
+### Suporte a plataformas
+
+O Linux é a plataforma de referência. Os binários para macOS e Windows são compilados a cada versão, mas a CI executa as suítes de teste, incluindo todos os testes de sandbox, apenas no Linux.
+
+| Capacidade | Linux | macOS (ARM64) |
+|------------|-------|---------------|
+| `landlock` (workers nativos) | Sim, com Landlock ABI 6+ | Não |
+| `tier1` (Docker) | Sim | Sim, com um daemon do Docker em execução |
+| `tier2` (gVisor) | Sim, com `runsc` | Não |
+| `tier3` (Firecracker) | Sim, com `/dev/kvm` | Não |
+| `tier0` (sem sandbox, somente desenvolvimento) | Sim | Sim |
+| [Consultas de código-fonte](/source-queries), [concessões do sistema de arquivos](/filesystem-grants) e [recuperação de publicação de arquivos](/file-publication-recovery) (em inglês) | Sim | Não |
+| Perfil `dev-agent` com Landlock | Sim | Não |
+
+**macOS.** Mantenha o padrão `tier1`: os comandos dos agentes são então executados em containers Linux por meio do Docker. Não há sandbox nativo para macOS. Um projeto que seleciona `landlock` é rejeitado pelo `symbi doctor` e na validação de um comando; nada recorre à execução sem confinamento no host. As consultas de código-fonte, as concessões do sistema de arquivos e a recuperação de publicação de arquivos dependem de um broker de arquivos exclusivo do Linux e, por isso, não estão disponíveis em nenhuma camada. A avaliação de políticas, as aprovações e os registros de auditoria não dependem do backend de sandbox e não contêm código exclusivo do Linux.
+
+**Windows.** A execução governada não é suportada. `symbi run`, as execuções de agentes HTTP registradas, as execuções agendadas, os registros de auditoria e a supervisão de containers exigem Unix.
+
 ---
 
 ## Instalação

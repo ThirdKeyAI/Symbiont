@@ -85,7 +85,7 @@ graph TB
     H --> H1
 ```
 
-> **Toda camada de isolamento no host — landlock, Docker, gVisor e Firecracker — é entregue no runtime OSS.** Operadores escolhem a camada por agente via o bloco DSL `with { sandbox = ... }`, ou definem um padrão de projeto via `[sandbox] tier = "..."` em `symbiont.toml`. O E2B é opt-in apenas via DSL (`with { sandbox = "e2b" }`) e intencionalmente não é exposto como um valor de `[sandbox] tier`.
+> **Toda camada de isolamento no host — landlock, Docker, gVisor e Firecracker — é entregue no runtime OSS.** Operadores escolhem a camada por agente via o bloco DSL `with { sandbox = ... }`, ou definem um padrão de projeto via `[sandbox] tier = "..."` em `symbiont.toml`. O E2B é opt-in apenas via DSL (`with { sandbox = "e2b" }`) e intencionalmente não é exposto como um valor de `[sandbox] tier`. As camadas que um host pode executar dependem do sistema operacional; consulte o [suporte a plataformas](getting-started.md#platform-support).
 >
 > Isolamento forte é uma base, não um upsell. As camadas permanecem no runtime de
 > código aberto para que a comunidade possa ler, auditar e reproduzir o limite do

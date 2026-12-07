@@ -40,6 +40,26 @@
 
 > **注意：** 向量搜索已内置。Symbi 自带 [LanceDB](https://lancedb.com/) 作为嵌入式向量数据库——无需外部服务。
 
+<a id="platform-support"></a>
+
+### 平台支持
+
+Linux 是参考平台。macOS 和 Windows 二进制文件会在每次发布时编译，但 CI 仅在 Linux 上运行测试套件（包括所有沙箱测试）。
+
+| 能力 | Linux | macOS (ARM64) |
+|------|-------|---------------|
+| `landlock`（原生工作进程） | 支持，需要 Landlock ABI 6+ | 不支持 |
+| `tier1`（Docker） | 支持 | 支持，需要正在运行的 Docker 守护进程 |
+| `tier2`（gVisor） | 支持，需要 `runsc` | 不支持 |
+| `tier3`（Firecracker） | 支持，需要 `/dev/kvm` | 不支持 |
+| `tier0`（无沙箱，仅供开发使用） | 支持 | 支持 |
+| [源码查询](/source-queries)、[文件系统授权](/filesystem-grants)和[文件发布恢复](/file-publication-recovery)（英文） | 支持 | 不支持 |
+| 使用 Landlock 的 `dev-agent` 配置文件 | 支持 | 不支持 |
+
+**macOS：** 请保留默认的 `tier1`，智能体命令将通过 Docker 在 Linux 容器中运行。没有 macOS 原生沙箱。选择 `landlock` 的项目会被 `symbi doctor` 拒绝，校验命令时也会被拒绝；不会回退到不受限制的主机执行。源码查询、文件系统授权和文件发布恢复依赖仅限 Linux 的文件代理（file broker），因此在任何层级都不可用。策略评估、审批和审计日志不依赖沙箱后端，也不包含仅限 Linux 的代码。
+
+**Windows：** 不支持受治理执行。`symbi run`、已注册的 HTTP 智能体运行、定时智能体运行、审计日志以及容器监管都需要 Unix。
+
 ---
 
 ## 安装

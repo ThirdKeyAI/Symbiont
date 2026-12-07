@@ -40,6 +40,26 @@ Nur erforderlich, wenn Sie ueber `cargo install` installieren oder das Repositor
 
 > **Hinweis:** Vektorsuche ist integriert. Symbi wird mit [LanceDB](https://lancedb.com/) als eingebetteter Vektordatenbank ausgeliefert -- kein externer Dienst erforderlich.
 
+<a id="platform-support"></a>
+
+### Plattformunterstützung
+
+Linux ist die Referenzplattform. Die Binärdateien für macOS und Windows werden für jedes Release kompiliert, die CI führt die Testsuiten einschließlich aller Sandbox-Tests jedoch nur unter Linux aus.
+
+| Fähigkeit | Linux | macOS (ARM64) |
+|-----------|-------|---------------|
+| `landlock` (native Worker) | Ja, mit Landlock ABI 6+ | Nein |
+| `tier1` (Docker) | Ja | Ja, mit laufendem Docker-Daemon |
+| `tier2` (gVisor) | Ja, mit `runsc` | Nein |
+| `tier3` (Firecracker) | Ja, mit `/dev/kvm` | Nein |
+| `tier0` (keine Sandbox, nur Entwicklung) | Ja | Ja |
+| [Quellabfragen](/source-queries), [Dateisystemfreigaben](/filesystem-grants) und [Wiederherstellung von Dateiveröffentlichungen](/file-publication-recovery) (Englisch) | Ja | Nein |
+| Profil `dev-agent` mit Landlock | Ja | Nein |
+
+**macOS.** Behalten Sie die Voreinstellung `tier1` bei: Agentenbefehle laufen dann über Docker in Linux-Containern. Eine native macOS-Sandbox gibt es nicht. Ein Projekt, das `landlock` wählt, wird von `symbi doctor` und bei der Validierung eines Befehls abgelehnt; es gibt keinen Rückfall auf uneingeschränkte Ausführung auf dem Host. Quellabfragen, Dateisystemfreigaben und die Wiederherstellung von Dateiveröffentlichungen benötigen einen Datei-Broker, den es nur unter Linux gibt, und stehen daher in keiner Stufe zur Verfügung. Richtlinienauswertung, Genehmigungen und Audit-Journale hängen nicht vom Sandbox-Backend ab und enthalten keinen Linux-spezifischen Code.
+
+**Windows.** Gesteuerte Ausführung wird nicht unterstützt. `symbi run`, registrierte HTTP-Agentenläufe, geplante Agentenläufe, Audit-Journale und die Container-Überwachung erfordern Unix.
+
 ---
 
 ## Installation
