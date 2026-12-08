@@ -16,6 +16,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `candle` 0.11.
 - `.cargo/audit.toml` no longer ignores `RUSTSEC-2026-0097`; every locked `rand`
   is patched (#22).
+- `rsa` is now 0.10.0 in both lockfiles, which clears GHSA-c38w-74pg-36hr
+  (Marvin Attack timing side channel, RUSTSEC-2023-0071). Getting there
+  required `jsonwebtoken` 12. `deny.toml` no longer ignores the advisory.
+- An HMAC JWT webhook verifier configured with an empty secret now rejects
+  every request with a configuration error. `jsonwebtoken` 12 refuses empty
+  HMAC keys.
+- `cedar-policy` is now 4.15.0 in both lockfiles, which clears
+  GHSA-c33x-vcv4-vg3g (missing slot-id validation in JSON policy templates).
+- `dompurify` in the `symbi-a2ui` dashboard is now 3.5.1, which clears
+  GHSA-hrxw-jjj6-2g2j and GHSA-qm7q-q8h9-jg8q (`SAFE_FOR_TEMPLATES` bypasses).
 
 ### Changed
 

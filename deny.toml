@@ -70,16 +70,6 @@ ignore = [
     "RUSTSEC-2024-0384",  # `instant` unmaintained — replaced upstream by `web-time` in some crates
     "RUSTSEC-2024-0436",  # `paste` unmaintained — pervasive proc-macro helper, no fix yet
     "RUSTSEC-2024-0370",  # `proc-macro-error` unmaintained — see RUSTSEC-2024-0436 for status
-
-    # `rsa` Marvin Attack (CVE-2023-49092) — non-constant-time RSA may leak
-    # private-key bits to a network attacker who can measure timing. Pulled
-    # in transitively via `jsonwebtoken 10.3.0`. No fixed `rsa` crate
-    # version exists yet. Mitigated at runtime: the JWT verifier enforces
-    # an algorithm allowlist that refuses RS/PS algorithms — see
-    # crates/runtime/src/http_input/webhook_verify.rs. Revisit when the
-    # upstream `rsa` crate publishes a constant-time fix, or when we move
-    # off `jsonwebtoken` entirely.
-    { id = "RUSTSEC-2023-0071", reason = "Mitigated at runtime: JWT verifier algorithm allowlist refuses RS/PS algorithms (see crates/runtime/src/http_input/webhook_verify.rs). No fixed `rsa` crate version exists yet." },
 ]
 
 [sources]

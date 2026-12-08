@@ -249,7 +249,10 @@ impl SignatureVerifier for JwtVerifier {
             });
         }
 
-        let decoding_key = jsonwebtoken::DecodingKey::from_secret(&self.secret);
+        // An empty HMAC key is refused here, so a verifier configured without
+        // a secret fails closed instead of accepting empty-key signatures.
+        let decoding_key = jsonwebtoken::DecodingKey::from_secret(&self.secret)
+            .map_err(|e| VerifyError::Configuration(format!("invalid JWT secret: {}", e)))?;
 
         let mut validation = jsonwebtoken::Validation::new(jsonwebtoken::Algorithm::HS256);
         // Pin the algorithm allowlist to HS256 only. This refuses every
@@ -435,6 +438,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn test_jwt_verifier_empty_secret_fails_closed() {
+        use jsonwebtoken::{encode, EncodingKey, Header};
+
+        let claims = serde_json::json!({ "aud": "test-audience", "exp": 4_102_444_800u64 });
+        let token = encode(
+            &Header::default(),
+            &claims,
+            &EncodingKey::from_secret(b"some-other-secret").unwrap(),
+        )
+        .unwrap();
+
+        let verifier = JwtVerifier::new_hmac_with_audience(
+            Vec::new(),
+            "Authorization".to_string(),
+            None,
+            "test-audience".to_string(),
+        );
+
+        let headers = vec![("Authorization".to_string(), format!("Bearer {}", token))];
+        assert!(matches!(
+            verifier.verify(&headers, b"").await,
+            Err(VerifyError::Configuration(_))
+        ));
+    }
+
+    #[tokio::test]
     async fn test_jwt_verifier_valid_token() {
         use jsonwebtoken::{encode, EncodingKey, Header};
 
@@ -457,7 +486,7 @@ mod tests {
         let token = encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(secret),
+            &EncodingKey::from_secret(secret).unwrap(),
         )
         .unwrap();
 
@@ -497,7 +526,7 @@ mod tests {
         let token = encode(
             &Header::default(),
             &claims,
-            &EncodingKey::from_secret(secret),
+            &EncodingKey::from_secret(secret).unwrap(),
         )
         .unwrap();
 
