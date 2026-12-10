@@ -57,16 +57,21 @@ curl -fsSL https://raw.githubusercontent.com/ThirdKeyAI/Symbiont/main/scripts/in
 export PATH="$HOME/.symbi/bin:$PATH"
 ```
 
+Der Installer installiert nur die Binaerdatei: Er aendert Ihr Shell-Profil nicht, legt keine Projektdateien an und erzeugt keine Tokens.
+
 **Zwei Richtlinien schreiben und dagegen auswerten:**
 
+Die folgenden Befehle laufen in einem neuen temporaeren Verzeichnis, sodass nichts in das Verzeichnis geschrieben wird, in dem Sie begonnen haben; mit `cd -` kehren Sie zurueck.
+
 ```bash
-mkdir -p /tmp/p && cat > /tmp/p/policy.cedar <<'EOF'
+cd "$(mktemp -d)"
+mkdir p && cat > p/policy.cedar <<'EOF'
 forbid(principal, action == Symbi::Action::"tool_call::list_agents",   resource);
 permit(principal, action == Symbi::Action::"tool_call::system_health", resource);
 EOF
 
-echo '{"tool_name":"list_agents"}'   | symbi policy evaluate --stdin --policies /tmp/p --json
-echo '{"tool_name":"system_health"}' | symbi policy evaluate --stdin --policies /tmp/p --json
+echo '{"tool_name":"list_agents"}'   | symbi policy evaluate --stdin --policies p --json
+echo '{"tool_name":"system_health"}' | symbi policy evaluate --stdin --policies p --json
 ```
 
 ```json

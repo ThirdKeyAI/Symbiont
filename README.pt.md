@@ -96,7 +96,7 @@ export PATH="$HOME/.symbi/bin:$PATH"
 symbi --help
 ```
 
-O instalador do repositório verifica a soma SHA-256 do manifesto HTTPS antes da extração, usando `sha256sum` ou `shasum`. Ele instala a versão mais recente em `~/.symbi/bin` e não faz a verificação independente de identidade Sigstore. Defina `SYMBI_INSTALL_DIR` para o processo `bash` se precisar de outra raiz de instalação. Use um download manual para fixar a versão. [Verificar a versão 2.0](docs/pt/release-verification.md).
+O instalador do repositório verifica a soma SHA-256 do manifesto HTTPS antes da extração, usando `sha256sum` ou `shasum`. Ele instala a versão mais recente em `~/.symbi/bin` e não faz a verificação independente de identidade Sigstore. O instalador instala apenas o binário: não altera o perfil do seu shell, não cria arquivos de projeto nem gera tokens. Defina `SYMBI_INSTALL_DIR` para o processo `bash` se precisar de outra raiz de instalação. Use um download manual para fixar a versão. [Verificar a versão 2.0](docs/pt/release-verification.md).
 
 O sandboxing depende do host. No macOS, os agentes são executados na camada Docker (`tier1`); Landlock, gVisor, Firecracker e os recursos do broker de arquivos exigem Linux. A execução governada não é suportada no Windows. Consulte o [suporte a plataformas](docs/pt/getting-started.md#platform-support).
 

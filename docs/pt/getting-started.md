@@ -83,7 +83,7 @@ symbi --version
 
 O script exige Bash, `curl` ou `wget`, `tar` e `sha256sum` ou `shasum`. Entradas ausentes ou ambíguas e falhas de checksum interrompem a instalação.
 
-O instalador do repositório verifica a soma SHA-256 do manifesto HTTPS antes da extração, usando `sha256sum` ou `shasum`. Ele instala a versão mais recente em `~/.symbi/bin` e não faz a verificação independente de identidade Sigstore. Defina `SYMBI_INSTALL_DIR` para o processo `bash` se precisar de outra raiz de instalação. Use um download manual para fixar a versão.
+O instalador do repositório verifica a soma SHA-256 do manifesto HTTPS antes da extração, usando `sha256sum` ou `shasum`. Ele instala a versão mais recente em `~/.symbi/bin` e não faz a verificação independente de identidade Sigstore. O instalador instala apenas o binário: não altera o perfil do seu shell, não cria arquivos de projeto nem gera tokens. Adicione a linha de `PATH` acima ao perfil do seu shell para mantê-la. Defina `SYMBI_INSTALL_DIR` para o processo `bash` se precisar de outra raiz de instalação. Use um download manual para fixar a versão.
 
 Os downloads manuais oferecem Linux x86_64/ARM64, macOS ARM64 e Windows x86_64. No Windows, use o arquivo ZIP. Siga a [verificação da versão](release-verification.md) antes de adicionar o binário ao `PATH`.
 
@@ -165,9 +165,12 @@ docker run --rm symbi:latest mcp --help
 
 Duas coisas funcionam offline, antes de configurar qualquer provedor de modelo. Ambas demonstram o que o Symbiont realmente faz — comece por aqui.
 
+Os comandos abaixo são executados em um novo diretório temporário, de modo que nada é gravado no seu diretório atual; `cd -` leva você de volta.
+
 **Defina uma ferramenta e faça um dry-run.** Tipos de argumento, limites de escopo e verificações de injeção são aplicados antes de qualquer execução:
 
 ```bash
+cd "$(mktemp -d)"
 symbi tools init greet
 symbi tools validate
 symbi tools test greet --arg target=example

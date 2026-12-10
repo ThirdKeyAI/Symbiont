@@ -91,7 +91,9 @@ or `shasum`. It reads the latest release's checksum manifest, selects exactly on
 versioned archive for the detected platform, and verifies its SHA-256 before
 extracting it into `~/.symbi/bin`. Missing or ambiguous entries and checksum
 failures stop installation. To choose another root, set `SYMBI_INSTALL_DIR` on the
-`bash` process. Reload your shell or set `PATH` as above after installation.
+`bash` process. The installer only installs the binary: it does not edit your
+shell profile, create project files or generate tokens. Add the `PATH` line above
+to your shell profile to keep it.
 
 **Manual download:**
 Download a specific version from [GitHub Releases](https://github.com/ThirdKeyAI/Symbiont/releases).
@@ -190,15 +192,19 @@ cargo run -- mcp --help
 Two things work offline, before you configure any model provider. Both
 demonstrate what Symbiont actually does, so start here.
 
+The commands below run in a new temporary directory, so nothing is written into
+the directory you started from; `cd -` takes you back.
+
 **Evaluate a policy.** The Cedar gate is the same one the runtime wires into
 the live reasoning loop:
 
 ```bash
-mkdir -p /tmp/p && cat > /tmp/p/policy.cedar <<'EOF'
+cd "$(mktemp -d)"
+mkdir p && cat > p/policy.cedar <<'EOF'
 forbid(principal, action == Symbi::Action::"tool_call::list_agents",   resource);
 permit(principal, action == Symbi::Action::"tool_call::system_health", resource);
 EOF
-echo '{"tool_name":"list_agents"}' | symbi policy evaluate --stdin --policies /tmp/p --json
+echo '{"tool_name":"list_agents"}' | symbi policy evaluate --stdin --policies p --json
 ```
 
 **Define a governed tool and dry-run it.** Argument types, scope limits and

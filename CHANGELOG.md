@@ -33,6 +33,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged.
 - The OpenAPI document describes `AgentId` as a UUID string and lists
   `AgentState` as a schema of its own.
+- The install script (`scripts/install.sh`) only installs the binary. It no
+  longer appends a `PATH` line to a shell profile, and it no longer writes
+  `symbi.quick.toml` with a generated development token into the current
+  directory and prints that token. It prints the `PATH` line to add instead.
+  `symbi up` still creates `symbi.quick.toml` when a project has no
+  configuration.
 
 ### Fixed
 - `symbi up --http.token env:VAR` now reads the token from the environment
@@ -47,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   all five translations: which sandbox tiers and file broker features run on
   Linux and on macOS, and what is unsupported on Windows. The README and the
   security model link to it.
+- The offline demo on the docs home page and in the getting-started guide runs
+  in a new temporary directory. It used a fixed `/tmp/p` path and wrote the
+  example tool into the current directory. Updated in English and all five
+  translations.
 
 ## [3.0.0] - 2026-10-27
 

@@ -59,16 +59,21 @@ curl -fsSL https://raw.githubusercontent.com/ThirdKeyAI/Symbiont/main/scripts/in
 export PATH="$HOME/.symbi/bin:$PATH"
 ```
 
+安装脚本只安装二进制文件：不会修改 shell 配置文件，也不会创建项目文件或生成令牌。
+
 **写两条策略并据此求值：**
 
+以下命令在新建的临时目录中运行，因此不会向当前目录写入任何内容；运行 `cd -` 可返回原目录。
+
 ```bash
-mkdir -p /tmp/p && cat > /tmp/p/policy.cedar <<'EOF'
+cd "$(mktemp -d)"
+mkdir p && cat > p/policy.cedar <<'EOF'
 forbid(principal, action == Symbi::Action::"tool_call::list_agents",   resource);
 permit(principal, action == Symbi::Action::"tool_call::system_health", resource);
 EOF
 
-echo '{"tool_name":"list_agents"}'   | symbi policy evaluate --stdin --policies /tmp/p --json
-echo '{"tool_name":"system_health"}' | symbi policy evaluate --stdin --policies /tmp/p --json
+echo '{"tool_name":"list_agents"}'   | symbi policy evaluate --stdin --policies p --json
+echo '{"tool_name":"system_health"}' | symbi policy evaluate --stdin --policies p --json
 ```
 
 ```json

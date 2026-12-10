@@ -59,16 +59,21 @@ curl -fsSL https://raw.githubusercontent.com/ThirdKeyAI/Symbiont/main/scripts/in
 export PATH="$HOME/.symbi/bin:$PATH"
 ```
 
+インストーラーはバイナリをインストールするだけです。シェルのプロファイルを編集せず、プロジェクトファイルやトークンも作成しません。
+
 **2 つのポリシーを書き、それに照らして評価する：**
 
+以下のコマンドは新しい一時ディレクトリで実行するため、作業を始めたディレクトリには何も書き込まれません。`cd -` で元のディレクトリに戻れます。
+
 ```bash
-mkdir -p /tmp/p && cat > /tmp/p/policy.cedar <<'EOF'
+cd "$(mktemp -d)"
+mkdir p && cat > p/policy.cedar <<'EOF'
 forbid(principal, action == Symbi::Action::"tool_call::list_agents",   resource);
 permit(principal, action == Symbi::Action::"tool_call::system_health", resource);
 EOF
 
-echo '{"tool_name":"list_agents"}'   | symbi policy evaluate --stdin --policies /tmp/p --json
-echo '{"tool_name":"system_health"}' | symbi policy evaluate --stdin --policies /tmp/p --json
+echo '{"tool_name":"list_agents"}'   | symbi policy evaluate --stdin --policies p --json
+echo '{"tool_name":"system_health"}' | symbi policy evaluate --stdin --policies p --json
 ```
 
 ```json

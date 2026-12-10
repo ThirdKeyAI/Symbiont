@@ -83,7 +83,7 @@ symbi --version
 
 脚本需要 Bash、`curl` 或 `wget`、`tar`，以及 `sha256sum` 或 `shasum`。清单条目缺失、匹配不唯一或校验和错误时，会停止安装。
 
-仓库安装脚本使用 `sha256sum` 或 `shasum`，在解压前验证 HTTPS 发布清单中的 SHA-256 校验和。它将最新版本安装到 `~/.symbi/bin`，但不执行独立的 Sigstore 身份验证。若需更改安装根目录，请为 `bash` 进程设置 `SYMBI_INSTALL_DIR`。要固定版本，请手动下载指定版本。
+仓库安装脚本使用 `sha256sum` 或 `shasum`，在解压前验证 HTTPS 发布清单中的 SHA-256 校验和。它将最新版本安装到 `~/.symbi/bin`，但不执行独立的 Sigstore 身份验证。安装脚本只安装二进制文件：不会修改 shell 配置文件，也不会创建项目文件或生成令牌。如需长期生效，请将上面的 `PATH` 行加入 shell 配置文件。若需更改安装根目录，请为 `bash` 进程设置 `SYMBI_INSTALL_DIR`。要固定版本，请手动下载指定版本。
 
 手动下载支持 Linux x86_64/ARM64、macOS ARM64 和 Windows x86_64。Windows 请使用 ZIP 压缩包。将二进制文件加入 `PATH` 前，请按[发布验证指南](release-verification.md)完成验证。
 
@@ -165,9 +165,12 @@ docker run --rm symbi:latest mcp --help
 
 在配置任何模型提供方之前，有两项功能可以离线运行。二者都展示了 Symbiont 的实际能力，建议从这里开始。
 
+以下命令在新建的临时目录中运行，因此不会向当前目录写入任何内容；运行 `cd -` 可返回原目录。
+
 **定义一个工具并进行试运行。** 参数类型、作用域限制和注入检查都会在任何内容执行之前强制生效：
 
 ```bash
+cd "$(mktemp -d)"
 symbi tools init greet
 symbi tools validate
 symbi tools test greet --arg target=example

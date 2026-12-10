@@ -83,7 +83,7 @@ symbi --version
 
 Das Skript benötigt Bash, `curl` oder `wget`, `tar` sowie `sha256sum` oder `shasum`. Fehlende oder mehrdeutige Manifesteinträge und falsche Prüfsummen brechen die Installation ab.
 
-Der Repository-Installer prüft die SHA-256-Prüfsumme aus dem HTTPS-Release-Manifest vor dem Entpacken mit `sha256sum` oder `shasum`. Er installiert die neueste Version unter `~/.symbi/bin` und führt keine unabhängige Sigstore-Identitätsprüfung durch. Setzen Sie `SYMBI_INSTALL_DIR` für den `bash`-Prozess, um ein anderes Stammverzeichnis zu wählen. Für eine feste Version verwenden Sie einen manuellen Download.
+Der Repository-Installer prüft die SHA-256-Prüfsumme aus dem HTTPS-Release-Manifest vor dem Entpacken mit `sha256sum` oder `shasum`. Er installiert die neueste Version unter `~/.symbi/bin` und führt keine unabhängige Sigstore-Identitätsprüfung durch. Der Installer installiert nur die Binärdatei: Er ändert Ihr Shell-Profil nicht, legt keine Projektdateien an und erzeugt keine Tokens. Tragen Sie die `PATH`-Zeile oben in Ihr Shell-Profil ein, damit sie erhalten bleibt. Setzen Sie `SYMBI_INSTALL_DIR` für den `bash`-Prozess, um ein anderes Stammverzeichnis zu wählen. Für eine feste Version verwenden Sie einen manuellen Download.
 
 Manuelle Downloads unterstützen Linux x86_64/ARM64, macOS ARM64 und Windows x86_64. Verwenden Sie unter Windows das ZIP-Archiv. Folgen Sie der [Release-Verifizierung](release-verification.md), bevor Sie die Binärdatei in `PATH` aufnehmen.
 
@@ -165,9 +165,12 @@ docker run --rm symbi:latest mcp --help
 
 Zwei Dinge funktionieren offline, bevor Sie einen Modellanbieter konfigurieren. Beide zeigen, was Symbiont tatsaechlich tut — beginnen Sie hier.
 
+Die folgenden Befehle laufen in einem neuen temporaeren Verzeichnis, sodass nichts in das Verzeichnis geschrieben wird, in dem Sie begonnen haben; mit `cd -` kehren Sie zurueck.
+
 **Ein Tool definieren und im Trockenlauf pruefen.** Argumenttypen, Scope-Grenzen und Injection-Pruefungen werden erzwungen, bevor irgendetwas ausgefuehrt wird:
 
 ```bash
+cd "$(mktemp -d)"
 symbi tools init greet
 symbi tools validate
 symbi tools test greet --arg target=example
