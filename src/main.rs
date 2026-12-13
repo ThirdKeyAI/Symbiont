@@ -136,6 +136,12 @@ async fn app_main() {
                         .help("Bearer token for HTTP authentication (use 'env:VAR' for environment variable)"),
                 )
                 .arg(
+                    Arg::new("api-keys-file")
+                        .long("api-keys-file")
+                        .value_name("PATH")
+                        .help("API key store for the runtime API (JSON, mode 0600; create keys with 'symbi api-key create')"),
+                )
+                .arg(
                     Arg::new("http-cors-origins")
                         .long("http.cors-origins")
                         .value_name("ORIGINS")
@@ -859,6 +865,36 @@ async fn app_main() {
                 ),
         )
         .subcommand(
+            Command::new("api-key")
+                .about("Manage runtime API keys")
+                .subcommand_required(true)
+                .subcommand(
+                    Command::new("create")
+                        .about("Add a key to the store and print it once")
+                        .arg(Arg::new("id").required(true).value_name("KEY_ID"))
+                        .arg(
+                            Arg::new("file")
+                                .long("file")
+                                .value_name("PATH")
+                                .required(true)
+                                .help("API key store file (created with mode 0600 if missing)"),
+                        )
+                        .arg(
+                            Arg::new("agent")
+                                .long("agent")
+                                .value_name("AGENT_ID")
+                                .action(ArgAction::Append)
+                                .help("Limit the key to this agent (repeatable; default: all agents)"),
+                        )
+                        .arg(
+                            Arg::new("description")
+                                .long("description")
+                                .value_name("TEXT")
+                                .default_value(""),
+                        ),
+                ),
+        )
+        .subcommand(
             Command::new("policy")
                 .about("Evaluate Cedar authorization policies against tool-call inputs")
                 .subcommand(
@@ -965,6 +1001,27 @@ async fn app_main() {
         }
         Some(("schemapin", sub_matches)) => {
             commands::schemapin::run(sub_matches).await;
+        }
+        Some(("api-key", sub_matches)) => {
+            let Some(("create", m)) = sub_matches.subcommand() else {
+                unreachable!("subcommand_required")
+            };
+            let scope = m
+                .get_many::<String>("agent")
+                .map(|agents| agents.cloned().collect());
+            match symbi_runtime::api::api_keys::ApiKeyStore::create_key_in_file(
+                std::path::Path::new(m.get_one::<String>("file").expect("required")),
+                m.get_one::<String>("id").expect("required"),
+                scope,
+                m.get_one::<String>("description").expect("has default"),
+            ) {
+                // The key is the only output, so `KEY=$(symbi api-key create ...)` works.
+                Ok(key) => println!("{key}"),
+                Err(error) => {
+                    eprintln!("✗ {error}");
+                    std::process::exit(1);
+                }
+            }
         }
         Some(("policy", sub_matches)) => {
             commands::policy::run(sub_matches).await;

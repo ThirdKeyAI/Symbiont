@@ -200,6 +200,67 @@ impl ApiKeyStore {
         Ok(hash.to_string())
     }
 
+    /// Add a new key to the JSON file at `path`, creating the file (mode
+    /// 0600) if needed, and return the raw `keyid.secret` value. The raw
+    /// value is not stored anywhere; only its Argon2 hash is written.
+    pub fn create_key_in_file(
+        path: &Path,
+        key_id: &str,
+        agent_scope: Option<Vec<String>>,
+        description: &str,
+    ) -> Result<String, String> {
+        if key_id.is_empty()
+            || !key_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err("key id must be non-empty and use only [A-Za-z0-9_-]".to_string());
+        }
+        // Reuses the loader's permission check for an existing file.
+        let mut records = Self::load_from_file(path)?.records;
+        if records.iter().any(|r| r.key_id == key_id) {
+            return Err(format!("key id '{key_id}' already exists"));
+        }
+        let mut secret = [0u8; 32];
+        rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut secret);
+        let secret = hex::encode(secret);
+        records.push(ApiKeyRecord {
+            key_id: key_id.to_string(),
+            key_hash: Self::hash_key(&secret)?,
+            agent_scope,
+            description: description.to_string(),
+            created_at: chrono::Utc::now().to_rfc3339(),
+            revoked: false,
+        });
+        let json = serde_json::to_string_pretty(&records)
+            .map_err(|e| format!("Failed to encode API keys: {e}"))?;
+
+        // Write a private sibling file and rename it over the store, so a
+        // crash cannot leave a half-written key file.
+        let tmp = path.with_extension("tmp");
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let write = || -> std::io::Result<()> {
+            use std::io::Write;
+            let mut file = options.open(&tmp)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
+            std::fs::rename(&tmp, path)
+        };
+        write().map_err(|e| format!("Failed to write API keys file {}: {e}", path.display()))?;
+        Ok(format!("{key_id}.{secret}"))
+    }
+
     /// Returns true if the store has any records
     pub fn has_records(&self) -> bool {
         !self.records.is_empty()
@@ -323,6 +384,33 @@ mod tests {
         }]);
 
         assert!(store.validate_key("sk-wrong-key").is_none());
+    }
+
+    #[test]
+    fn created_key_is_stored_hashed_and_validates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keys.json");
+        let key = ApiKeyStore::create_key_in_file(&path, "ci", None, "").unwrap();
+        let scoped =
+            ApiKeyStore::create_key_in_file(&path, "one", Some(vec!["a1".into()]), "").unwrap();
+
+        let (_, secret) = key.split_once('.').unwrap();
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(secret));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let store = ApiKeyStore::load_from_file(&path).unwrap();
+        assert_eq!(store.validate_key(&key).unwrap().key_id, "ci");
+        assert_eq!(
+            store.validate_key(&scoped).unwrap().agent_scope,
+            Some(vec!["a1".to_string()])
+        );
+        assert!(store.validate_key("ci.wrong").is_none());
+        assert!(ApiKeyStore::create_key_in_file(&path, "ci", None, "").is_err());
+        assert!(ApiKeyStore::create_key_in_file(&path, "a.b", None, "").is_err());
     }
 
     #[test]

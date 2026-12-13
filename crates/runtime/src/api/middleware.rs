@@ -29,6 +29,11 @@ use std::{
 #[cfg(feature = "http-api")]
 static EMPTY_KEYSTORE_FALLBACK_WARN: Once = Once::new();
 
+/// Fires the legacy-token deprecation warning once per process: a client that
+/// polls would otherwise write one line per request.
+#[cfg(feature = "http-api")]
+static LEGACY_TOKEN_WARN: Once = Once::new();
+
 #[cfg(feature = "http-api")]
 use dashmap::DashMap;
 
@@ -269,12 +274,14 @@ pub async fn auth_middleware(request: Request, next: Next) -> Result<Response, S
         return Err(StatusCode::UNAUTHORIZED);
     }
 
-    tracing::warn!(
-        "Authenticated via legacy SYMBIONT_API_TOKEN — this is deprecated. \
-         Migrate to the API key store (--api-keys-file) for per-agent keys, \
-         Argon2 hashing, and key rotation. Set SYMBIONT_REFUSE_LEGACY_API_TOKEN=1 \
-         once migration is complete to disable the env-var fallback."
-    );
+    LEGACY_TOKEN_WARN.call_once(|| {
+        tracing::warn!(
+            "Authenticated via legacy SYMBIONT_API_TOKEN — this is deprecated. \
+             Migrate to the API key store (--api-keys-file) for per-agent keys, \
+             Argon2 hashing, and key rotation. Set SYMBIONT_REFUSE_LEGACY_API_TOKEN=1 \
+             once migration is complete to disable the env-var fallback."
+        );
+    });
     let caller = super::invocations::AuthenticatedCaller::verified(token, None);
     let mut request = request;
     request.extensions_mut().insert(caller);

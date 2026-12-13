@@ -24,6 +24,14 @@ http://127.0.0.1:8080/api/v1
 
 Las rutas del runtime, salvo las comprobaciones de salud, requieren autenticación Bearer. Configure un archivo privado de claves API o el token de operador heredado `SYMBIONT_API_TOKEN`.
 
+```bash
+KEY=$(symbi api-key create my-client --file .symbi-api-keys.json)   # se muestra una sola vez; añada --agent <ID> para limitarla a un agente
+symbi up --api-keys-file .symbi-api-keys.json
+curl -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/api/v1/agents
+```
+
+Una vez cargado un archivo con claves, `SYMBIONT_API_TOKEN` deja de aceptarse.
+
 ```
 Authorization: Bearer <your-token>
 ```

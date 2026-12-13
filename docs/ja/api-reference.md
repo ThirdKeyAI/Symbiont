@@ -24,6 +24,14 @@ http://127.0.0.1:8080/api/v1
 
 ヘルスチェック以外のランタイム経路には Bearer 認証が必要です。非公開の API キーファイル、または従来の運用者トークン `SYMBIONT_API_TOKEN` を設定してください。
 
+```bash
+KEY=$(symbi api-key create my-client --file .symbi-api-keys.json)   # 表示は一度だけです。--agent <ID> でエージェントを限定できます
+symbi up --api-keys-file .symbi-api-keys.json
+curl -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/api/v1/agents
+```
+
+キーを含むファイルが読み込まれると、`SYMBIONT_API_TOKEN` は受け付けられなくなります。
+
 ```
 Authorization: Bearer <your-token>
 ```

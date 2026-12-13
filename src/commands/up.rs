@@ -198,7 +198,9 @@ pub async fn run(matches: &ArgMatches) {
     }
 
     // Display clear auth info at startup
-    let api_token_source = if std::env::var("SYMBIONT_API_TOKEN").is_ok() {
+    let api_token_source = if matches.contains_id("api-keys-file") {
+        "API key store"
+    } else if std::env::var("SYMBIONT_API_TOKEN").is_ok() {
         "SYMBIONT_API_TOKEN env var"
     } else {
         "none (unauthenticated)"
@@ -764,7 +766,9 @@ pub async fn run(matches: &ArgMatches) {
         enable_cors: true,
         enable_tracing: true,
         enable_rate_limiting: true,
-        api_keys_file: None,
+        api_keys_file: matches
+            .get_one::<String>("api-keys-file")
+            .map(std::path::PathBuf::from),
         serve_agents_md,
     };
 

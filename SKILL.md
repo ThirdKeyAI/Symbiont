@@ -2,7 +2,7 @@
 name: symbiont
 title: Symbiont
 description: AI-native agent runtime with typestate-enforced ORGA reasoning loop, Cedar policy authorization, CommunicationPolicyGate for inter-agent governance, ToolClad declarative tool contracts, knowledge bridge, zero-trust security, multi-tier sandboxing including a daemon-free Landlock tier, governed workflow improvements, webhook verification, markdown memory, skill scanning, metrics, scheduling, symbi init/run/up/shell/repl CLI, interactive TUI (Beta), cross-instance agent messaging, human approval relay, and a declarative DSL
-version: 1.21.0
+version: 3.0.1
 ---
 
 # Symbiont Agent Development Skills Guide
@@ -33,7 +33,7 @@ version: 1.21.0
 - **AGENTS.md Support**: Full bidirectional agent manifest files for ecosystem interoperability
 - **Inter-Agent Communication Governance**: CommunicationPolicyGate enforces Cedar-style rules on `ask`, `delegate`, `send_to`, `parallel`, `race` builtins. Ed25519 signed, AES-256-GCM encrypted messages.
 - **ToolClad Integration**: Declarative `.clad.toml` manifests in `tools/` auto-discovered at startup. Typed argument validation, command template construction, evidence envelopes. `symbi tools list/validate/test/schema` CLI. An `[mcp]` block routes a tool to an upstream MCP server over stdio (`mcp-client` feature), SchemaPin-verified fail-closed; this backs real tool execution in `symbi run` and the DSL `reason()`/`tool_call()` builtins (see `docs/mcp-tools.md`).
-- **CLI Workflow**: `symbi init` (interactive project scaffolding with profiles, including `--sandbox tier3` with `--firecracker-kernel`/`--firecracker-rootfs` for microVM setup — paths are validated before scaffolding), `symbi run` (single agent execution), `symbi up` (full runtime). DSL supports both `//` and `#` comments. Agent files use `.symbi` (legacy `.dsl` accepted).
+- **CLI Workflow**: `symbi init` (interactive project scaffolding with profiles, including `--sandbox tier3` with `--firecracker-kernel`/`--firecracker-rootfs` for microVM setup — paths are validated before scaffolding), `symbi run` (single agent execution), `symbi up` (full runtime; `--api-keys-file <PATH>` loads the runtime API key store), `symbi api-key create <KEY_ID> --file <PATH>` (adds a key to that store and prints it once). DSL supports both `//` and `#` comments. Agent files use `.symbi` (legacy `.dsl` accepted).
 - **Scope Enforcement**: Validates `scope_target` args against `scope/scope.toml` (IP/CIDR range checking, domain matching)
 - **AI Assistant Plugins**: Governance plugins for [Claude Code](https://github.com/thirdkeyai/symbi-claude-code) and [Gemini CLI](https://github.com/thirdkeyai/symbi-gemini-cli)
 

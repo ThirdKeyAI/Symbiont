@@ -7,8 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-12
+
+### Added
+
+- `symbi up --api-keys-file <PATH>` loads the API key store for the runtime
+  API, so `/api/v1/*` no longer depends on the legacy `SYMBIONT_API_TOKEN`.
+- `symbi api-key create <KEY_ID> --file <PATH>` adds a key to the store and
+  prints it once. Only its Argon2 hash is written to the file.
+
 ### Security
 
+- Lockfile updates clear nine advisories: `serde_json` 1.0.157
+  (RUSTSEC-2026-0649, -0650, -0659), `quinn-udp` 0.5.16 (RUSTSEC-2026-0538),
+  `url` 2.5.9 (RUSTSEC-2026-0592), `zstd` 0.13.6, `zstd-safe` 7.4.2 and
+  `zstd-sys` 2.2.0 (RUSTSEC-2026-0391, -0398, -0403, -0410).
+- Known and not fixed in this release, because each needs a major dependency
+  upgrade: `rmcp` 2.2 (RUSTSEC-2026-0457 and -0462, in the OAuth and
+  streamable HTTP client features, which Symbiont does not enable),
+  `curve25519-dalek` 4.1 (RUSTSEC-2026-0620, AVX-512 backend), `crypto-bigint`
+  0.5 (RUSTSEC-2026-0387, via `p256`) and the SQLite bundled with `rusqlite`
+  0.31 (RUSTSEC-2026-0459). `cargo audit` and `cargo deny` report them.
 - `zip` is now 9.4.1 everywhere it is locked, which clears GHSA-m665-v7pm-7grj
   (dual-header parser differential). It was only a build-time dependency of the
   Swagger UI bundle and a dependency of the optional `embedding-models` feature.
@@ -29,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The legacy `SYMBIONT_API_TOKEN` deprecation warning is logged once per
+  process instead of once per request.
 - HTTP API routes use the `axum` 0.8 path syntax internally. Request URLs are
   unchanged.
 - The OpenAPI document describes `AgentId` as a UUID string and lists

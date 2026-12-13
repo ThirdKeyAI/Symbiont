@@ -1,6 +1,6 @@
 # Symbiont Release Runbook
 
-Last updated: 2026-10-27
+Last updated: 2026-12-12
 
 ## Pre-Release Checklist
 
@@ -20,6 +20,11 @@ Unchanged helpers retain their published versions: `repl-proto`, `symbi-session`
 `symbi-sandbox-guest` and `symbi-sandbox-supervisor` at 2.0.1,
 `symbi-channel-adapter` at 0.1.6, `symbi-approval-relay` at 0.1.1 and
 `symbi-invis-strip` at 0.3.0. Previous tags and published packages remain immutable.
+
+The 3.0.1 release updates the same seven crates to 3.0.1. It also publishes
+`symbi-channel-adapter` 0.1.7 and `symbi-approval-relay` 0.1.2, because their
+manifests moved to `axum` 0.8 and `jsonwebtoken` 12 after the versions on
+crates.io were published. The other helpers keep their versions.
 
 ### 2. Check Published Versions vs Source
 

@@ -1,8 +1,8 @@
 # Verify the 3.0 release
 
-This guide targets v3.0.0. Run these checks only after publication is complete and all named assets are present. The new outbound contract and registered Landlock selection change the Rust API; read the migration section in [outbound capabilities](outbound-capabilities.md).
+This guide targets v3.0.1. Run these checks only after publication is complete and all named assets are present. The new outbound contract and registered Landlock selection change the Rust API; read the migration section in [outbound capabilities](outbound-capabilities.md).
 
-Resolve the public release commit from the trusted repository's `v3.0.0` tag,
+Resolve the public release commit from the trusted repository's `v3.0.1` tag,
 as shown below. Do not take the expected commit from an unverified downloaded
 source record. Gitea retains the complete source history; GitHub contains the
 filtered OSS history, so their commit IDs differ. Release signatures and crate
@@ -18,7 +18,7 @@ provenance refer to the public commit.
 | Windows x86_64 | `x86_64-pc-windows-msvc` | `.zip` |
 
 For example, the Linux x86_64 archive is
-`symbi-v3.0.0-x86_64-unknown-linux-gnu.tar.gz`. Intel macOS has no prebuilt archive.
+`symbi-v3.0.1-x86_64-unknown-linux-gnu.tar.gz`. Intel macOS has no prebuilt archive.
 Use source installation there. Platform binaries do not imply Linux-only Landlock
 support on macOS or Windows.
 
@@ -35,10 +35,10 @@ alongside the signed checksum manifest and `release-source.json`:
 
 ```bash
 set -euo pipefail
-RELEASE_SHA=$(gh api repos/ThirdKeyAI/Symbiont/commits/v3.0.0 --jq .sha)
+RELEASE_SHA=$(gh api repos/ThirdKeyAI/Symbiont/commits/v3.0.1 --jq .sha)
 [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-ARCHIVE=symbi-v3.0.0-x86_64-unknown-linux-gnu.tar.gz
-gh release download v3.0.0 --repo ThirdKeyAI/Symbiont \
+ARCHIVE=symbi-v3.0.1-x86_64-unknown-linux-gnu.tar.gz
+gh release download v3.0.1 --repo ThirdKeyAI/Symbiont \
   --pattern "$ARCHIVE" --pattern "$ARCHIVE.sig" --pattern "$ARCHIVE.pem" \
   --pattern 'checksums.txt*' --pattern release-source.json
 ```
@@ -52,7 +52,7 @@ cosign bundle create --artifact checksums.txt \
   --signature checksums.txt.sig --certificate checksums.txt.pem \
   --out checksums.sigstore.json
 cosign verify-blob --bundle checksums.sigstore.json \
-  --certificate-identity 'https://github.com/ThirdKeyAI/Symbiont/.github/workflows/release-binaries.yml@refs/tags/v3.0.0' \
+  --certificate-identity 'https://github.com/ThirdKeyAI/Symbiont/.github/workflows/release-binaries.yml@refs/tags/v3.0.1' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   --certificate-github-workflow-sha "$RELEASE_SHA" \
   checksums.txt
@@ -72,7 +72,7 @@ sha256sum --check selected-checksums.txt
 cat release-source.json
 ```
 
-The source record must contain tag `v3.0.0` and commit
+The source record must contain tag `v3.0.1` and commit
 equal to `$RELEASE_SHA`. Extract and run the binary only after
 verification succeeds. For a separate archive-signature check, repeat the bundle
 creation and verification commands with `"$ARCHIVE"`, `"$ARCHIVE.sig"` and
@@ -82,16 +82,16 @@ use equivalent checksum tooling, then extract the ZIP.
 The [repository installer](https://github.com/ThirdKeyAI/Symbiont/blob/main/scripts/install.sh)
 automatically verifies the archive's checksum from the HTTPS release manifest. It
 does not perform the independent Sigstore identity check above. It installs the
-latest version into `~/.symbi/bin`; use a manual versioned download to pin 3.0.0.
+latest version into `~/.symbi/bin`; use a manual versioned download to pin 3.0.1.
 
 ## Containers and crates
 
-Versioned images are `ghcr.io/thirdkeyai/symbi:3.0.0` and
-`ghcr.io/thirdkeyai/symbi-a2ui:3.0.0`. Verify each image before deployment:
+Versioned images are `ghcr.io/thirdkeyai/symbi:3.0.1` and
+`ghcr.io/thirdkeyai/symbi-a2ui:3.0.1`. Verify each image before deployment:
 
 ```bash
-cosign verify ghcr.io/thirdkeyai/symbi:3.0.0 \
-  --certificate-identity 'https://github.com/ThirdKeyAI/Symbiont/.github/workflows/docker-build.yml@refs/tags/v3.0.0' \
+cosign verify ghcr.io/thirdkeyai/symbi:3.0.1 \
+  --certificate-identity 'https://github.com/ThirdKeyAI/Symbiont/.github/workflows/docker-build.yml@refs/tags/v3.0.1' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   --certificate-github-workflow-sha "$RELEASE_SHA"
 ```
@@ -100,10 +100,10 @@ Verify the exact non-yanked crate versions and archive checksums. New packages m
 
 | Crates | Version |
 | --- | --- |
-| `symbi`, `symbi-dsl`, `symbi-runtime`, `repl-core`, `repl-cli`, `repl-lsp`, `symbi-shell` | 3.0.0 |
+| `symbi`, `symbi-dsl`, `symbi-runtime`, `repl-core`, `repl-cli`, `repl-lsp`, `symbi-shell` | 3.0.1 |
 | `repl-proto`, `symbi-session`, `symbi-sandbox-guest`, `symbi-sandbox-supervisor` | 2.0.1 |
-| `symbi-approval-relay` | 0.1.1 |
-| `symbi-channel-adapter` | 0.1.6 |
+| `symbi-approval-relay` | 0.1.2 |
+| `symbi-channel-adapter` | 0.1.7 |
 | `symbi-invis-strip` | 0.3.0 |
 
 See [release validation](release-3.0-validation.md) for the tests and their limits,
