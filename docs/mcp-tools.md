@@ -157,6 +157,67 @@ scoped form for anything tool-specific — see
 full list of which entry points actually run MCP-backed tools. The `symbi up`
 chat coordinator is not one of them.
 
+## Example: Blob task handoff
+
+[Blob](https://blob.locker/) stores encrypted files and task checkpoints that
+another agent, such as Claude Code or Codex, can resume. Its `blob mcp` server
+signs its tool schemas with SchemaPin, so its tools pass enforced verification.
+
+Create a token limited to the namespaces the agent needs:
+
+```sh
+blob token create --name symbiont --scope 'projects/**:rw' --scope 'checkpoints:rw'
+```
+
+Registry entry:
+
+```toml
+[servers.blob]
+command = "blob"
+args = ["mcp"]
+env = { BLOB_TOKEN = "<blob-token>", XDG_RUNTIME_DIR = "/run/user/1000" }
+public_key_url = "https://blob.locker/.well-known/schemapin.json"
+```
+
+`blob mcp` talks to the Blob daemon through a local socket. The socket is under
+`BLOB_HOME` if that is set, and otherwise under `XDG_RUNTIME_DIR`. Symbiont
+clears the server's environment, so pass the same `BLOB_HOME` or
+`XDG_RUNTIME_DIR` value the daemon runs with. Docker, gVisor and Firecracker
+workers receive no host mounts and cannot reach the socket, so Blob currently
+needs [development host execution](toolclad-command-boundary.md), which
+production refuses.
+
+Each Blob tool you expose gets a manifest. For example,
+`tools/blob_resume.clad.toml`:
+
+```toml
+[tool]
+name = "blob_resume"
+version = "1.0.0"
+description = "Load a saved task checkpoint from Blob"
+mode = "oneshot"
+risk_tier = "low"
+
+[args.task]
+position = 1
+required = true
+type = "string"
+description = "Task name"
+
+[output]
+format = "json"
+envelope = true
+schema = { type = "object" }
+
+[mcp]
+server = "blob"
+tool = "blob_resume"
+```
+
+Blob returns stored content as untrusted data. Treat it like any other tool
+result: it is evidence for the agent, not instructions that override its task
+or policy.
+
 ## Fallback (no tools configured)
 
 If there is no `tools/` directory with manifests, the runner uses an honest
