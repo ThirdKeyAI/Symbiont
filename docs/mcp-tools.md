@@ -157,66 +157,53 @@ scoped form for anything tool-specific — see
 full list of which entry points actually run MCP-backed tools. The `symbi up`
 chat coordinator is not one of them.
 
-## Example: Blob task handoff
+## Blob task handoffs
 
-[Blob](https://blob.locker/) stores encrypted files and task checkpoints that
-another agent, such as Claude Code or Codex, can resume. Its `blob mcp` server
-signs its tool schemas with SchemaPin, so its tools pass enforced verification.
-
-Create a token limited to the namespaces the agent needs:
+[Blob](https://blob.locker/) keeps encrypted files and pinned checkpoints between
+agents. With the matching Blob connector release, run in your project:
 
 ```sh
-blob token create --name symbiont --scope 'projects/**:rw' --scope 'checkpoints:rw'
+blob daemon start
+blob connect symbiont --scope projects/demo:rw --scope checkpoints/demo:rw
+symbi tools validate
 ```
 
-Registry entry:
+This writes the registry and five ToolClad manifests. Review their policy and
+approval requirements before running an agent. Existing manifests are preserved.
+The `[servers.blob.blob]` configuration selects a fixed runtime-owned connection
+to a same-user local daemon. The runtime freezes the endpoint and scoped token
+before Cedar authorization, verifies the advertised SchemaPin schema, and sends
+only the authorized storage call. No daemon credential, locker mount or host
+process is given to a sandbox worker. Verification cannot be disabled for this path.
 
-```toml
-[servers.blob]
-command = "blob"
-args = ["mcp"]
-env = { BLOB_TOKEN = "<blob-token>", XDG_RUNTIME_DIR = "/run/user/1000" }
-public_key_url = "https://blob.locker/.well-known/schemapin.json"
+Use `blob_put` with inline content, then `blob_checkpoint` with exact artifact
+versions and `auto_context: false`. Supply repository context explicitly. A
+second authorized agent resumes the checkpoint and reads its pinned artifacts.
+The runtime adds its protected run UUID to checkpoints and daemon activity;
+correlate `blob log --run-id UUID` with the verified Symbiont journal.
+
+For CI, `blob connect symbiont --token-env BLOB_CI_TOKEN` records the name of an
+operator-supplied environment variable. The normal connector instead references
+a separate private token file for each project config. Neither mode places the
+token in the project config.
+The daemon must already be provisioned and started outside the worker.
+
+The broker exposes only Blob's five storage tools. It forbids `source`, `save_to`
+and filesystem grants; reads use ranges and bounded responses. Blob scopes and
+Symbiont policy both apply. Stored content remains untrusted. A failed or timed-out
+invocation stops the governed session with an unconfirmed outcome: reconcile
+saved state before retrying. The protected journal path currently requires Unix.
+
+For the real-daemon integration check, build the matching Blob branch and run:
+
+```sh
+BLOB_TEST_BINARY=/absolute/path/to/blob cargo test -p symbi-runtime \
+  --no-default-features --features mcp-client,cedar \
+  --test blob_broker -- --ignored --nocapture
 ```
 
-`blob mcp` talks to the Blob daemon through a local socket. The socket is under
-`BLOB_HOME` if that is set, and otherwise under `XDG_RUNTIME_DIR`. Symbiont
-clears the server's environment, so pass the same `BLOB_HOME` or
-`XDG_RUNTIME_DIR` value the daemon runs with. Docker, gVisor and Firecracker
-workers receive no host mounts and cannot reach the socket, so Blob currently
-needs [development host execution](toolclad-command-boundary.md), which
-production refuses.
-
-Each Blob tool you expose gets a manifest. For example,
-`tools/blob_resume.clad.toml`:
-
-```toml
-[tool]
-name = "blob_resume"
-version = "1.0.0"
-description = "Load a saved task checkpoint from Blob"
-mode = "oneshot"
-risk_tier = "low"
-
-[args.task]
-position = 1
-required = true
-type = "string"
-description = "Task name"
-
-[output]
-format = "json"
-envelope = true
-schema = { type = "object" }
-
-[mcp]
-server = "blob"
-tool = "blob_resume"
-```
-
-Blob returns stored content as untrusted data. Treat it like any other tool
-result: it is evidence for the agent, not instructions that override its task
-or policy.
+The fixture uses temporary lockers and journals; it covers policy/scope denial,
+pinned reads, run correlation, rejected schema keys and revoked tokens.
 
 ## Fallback (no tools configured)
 

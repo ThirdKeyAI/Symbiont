@@ -38,6 +38,8 @@ pub const BUILTIN_TYPES: &[&str] = &[
     "number",
     "port",
     "boolean",
+    "array",
+    "object",
     "enum",
     "scope_target",
     "url",
@@ -189,6 +191,19 @@ pub fn validate_arg_in(
         return Err("value must not contain leading or trailing whitespace".into());
     }
     match type_name {
+        "array" | "object" => {
+            if value.len() > 32 * 1024 {
+                return Err("JSON argument exceeds text limit".into());
+            }
+            let parsed: serde_json::Value =
+                serde_json::from_str(value).map_err(|_| "Invalid JSON argument")?;
+            if (type_name == "array" && !parsed.is_array())
+                || (type_name == "object" && !parsed.is_object())
+            {
+                return Err(format!("Expected JSON {type_name}"));
+            }
+            serde_json::to_string(&parsed).map_err(|e| e.to_string())
+        }
         "integer" => validate_integer(&def, value).and_then(|out| {
             reject_leading_dash(&def, &out)?;
             Ok(out)

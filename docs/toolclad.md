@@ -146,6 +146,7 @@ description = "Maximum packets per second"
 | `number` | Decimal float with optional `min_float`/`max_float`/`clamp`; NaN and infinity refused |
 | `port` | 1–65535 |
 | `boolean` | "true" or "false" |
+| `array`, `object` | JSON of the declared type, at most 32 KiB; MCP preserves the JSON type |
 | `enum` | Must match one of the `allowed` values |
 | `scope_target` | Canonical IP, CIDR, or ASCII hostname (no wildcards, punycode, traversal, non-canonical IP encodings such as `2130706433` or `127.1`); egress policy applies; always checked against the project scope |
 | `url` | Scheme allowlist (default `http`/`https`; `file`, `gopher`, `data`, `javascript`, ... are always refused), no userinfo, no backslash or whitespace, host through the egress policy, and the WHATWG parse must agree with the lexical host and re-serialize to the same string. The canonical URL is what reaches argv |

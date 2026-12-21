@@ -26,6 +26,20 @@ pub struct StdioServerSpec {
     /// It is never taken from the server's response or passed to its environment.
     #[serde(default)]
     pub public_key_pem: Option<String>,
+    /// Fixed Blob daemon transport owned by the trusted runtime, never a worker.
+    #[serde(default)]
+    pub blob: Option<BlobConnection>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlobConnection {
+    pub socket: PathBuf,
+    #[serde(default)]
+    pub token_file: Option<PathBuf>,
+    /// Resolve once while preparing the call, before authorization.
+    #[serde(default)]
+    pub token_env: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -87,7 +101,58 @@ impl McpServerRegistry {
     }
 
     pub fn from_toml_str(s: &str) -> Result<Self, String> {
-        let file: RegistryFile = toml::from_str(s).map_err(|e| e.to_string())?;
+        let mut file: RegistryFile = toml::from_str(s).map_err(|e| e.to_string())?;
+        for spec in file.servers.values_mut() {
+            if let Some(blob) = &spec.blob {
+                if spec.command != "blob" || !spec.args.is_empty() || !blob.socket.is_absolute() {
+                    return Err("Blob transport requires command='blob', no args and an absolute local socket".into());
+                }
+                if spec.env.keys().any(|key| key != "BLOB_TOKEN") {
+                    return Err("Blob transport accepts only BLOB_TOKEN; locker keys must stay in the daemon".into());
+                }
+                if let Some(name) = &blob.token_env {
+                    if name.is_empty()
+                        || name.len() > 128
+                        || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                        || spec.env.contains_key("BLOB_TOKEN")
+                        || blob.token_file.is_some()
+                    {
+                        return Err("Use a valid token_env name or env.BLOB_TOKEN, not both".into());
+                    }
+                    let token = std::env::var(name)
+                        .map_err(|_| "Blob token environment variable is not set")?;
+                    spec.env.insert("BLOB_TOKEN".into(), token);
+                }
+                if let Some(path) = &blob.token_file {
+                    if !path.is_absolute() || spec.env.contains_key("BLOB_TOKEN") {
+                        return Err("Use an absolute Blob connection token file without another token source".into());
+                    }
+                    use std::io::Read;
+                    let mut bytes = Vec::new();
+                    std::fs::File::open(path)
+                        .map_err(|_| "Cannot open Blob connection token file")?
+                        .take(16 * 1024 + 1)
+                        .read_to_end(&mut bytes)
+                        .map_err(|_| "Cannot read Blob connection token file")?;
+                    if bytes.len() > 16 * 1024 {
+                        return Err("Blob connection token file is too large".into());
+                    }
+                    let value: serde_json::Value = serde_json::from_slice(&bytes)
+                        .map_err(|_| "Invalid Blob connection token file")?;
+                    let token = value["token"]
+                        .as_str()
+                        .ok_or("Missing Blob connection token")?;
+                    spec.env.insert("BLOB_TOKEN".into(), token.to_owned());
+                }
+                if spec
+                    .env
+                    .get("BLOB_TOKEN")
+                    .is_none_or(|s| s.is_empty() || s.len() > 4096)
+                {
+                    return Err("Blob transport needs a scoped BLOB_TOKEN".into());
+                }
+            }
+        }
         Ok(Self {
             servers: file.servers,
         })
@@ -126,6 +191,36 @@ mod tests {
     fn empty_toml_is_empty_registry() {
         let reg = McpServerRegistry::from_toml_str("").unwrap();
         assert!(reg.get("anything").is_none());
+    }
+
+    #[test]
+    fn blob_connection_requires_one_scoped_credential_source() {
+        let root = tempfile::tempdir().unwrap();
+        let token = root.path().join("token.json");
+        std::fs::write(&token, r#"{"token":"fixture-scoped-token"}"#).unwrap();
+        let mut spec = serde_json::json!({"command":"blob","blob":{
+            "socket":root.path().join("daemon.sock"),"token_file":token}});
+        let parse = |spec: serde_json::Value| {
+            let value: toml::Value =
+                serde_json::from_value(serde_json::json!({"servers":{"blob":spec}})).unwrap();
+            McpServerRegistry::from_toml_str(&toml::to_string(&value).unwrap())
+        };
+        let registry = parse(spec.clone()).unwrap();
+        std::fs::write(&token, r#"{"token":"changed"}"#).unwrap();
+        assert_eq!(
+            registry.get("blob").unwrap().env["BLOB_TOKEN"],
+            "fixture-scoped-token"
+        );
+        spec["env"] = serde_json::json!({"BLOB_TOKEN":"another"});
+        assert!(parse(spec.clone()).is_err());
+        spec["env"] = serde_json::json!({"BLOB_MASTER_SECRET":"forbidden"});
+        assert!(parse(spec.clone()).is_err());
+        spec.as_object_mut().unwrap().remove("env");
+        spec["blob"]["token_env"] = serde_json::json!("BLOB_CI_TOKEN");
+        assert!(parse(spec.clone()).is_err());
+        spec["blob"].as_object_mut().unwrap().remove("token_env");
+        std::fs::write(token, vec![b'x'; 16 * 1024 + 1]).unwrap();
+        assert!(parse(spec).is_err());
     }
 
     #[test]

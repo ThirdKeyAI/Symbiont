@@ -1,0 +1,55 @@
+name: Blob handoff
+
+on:
+  pull_request:
+    paths:
+      - 'crates/runtime/**'
+      - 'Cargo.lock'
+      - '.github/workflows/blob-broker.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'crates/runtime/**'
+      - 'Cargo.lock'
+      - '.github/workflows/blob-broker.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  handoff:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_BUILD_JOBS: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUST_TEST_THREADS: '1'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          repository: tarnover/bloblocker
+          ref: 42810916d31a629bc37dc37ad58292bb8900a251
+          path: blob-fixture
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@3c5f7ea28cd621ae0bf5283f0e981fb97b8a7af9
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@e18b497796c12c097a38f9edb9d0641fb99eee32
+        with:
+          workspaces: |
+            . -> target
+            blob-fixture -> target
+      - name: Build the matching Blob fixture
+        run: cargo build --locked --manifest-path blob-fixture/Cargo.toml -p blob-cli
+      - name: Exercise governed handoffs
+        env:
+          BLOB_TEST_BINARY: ${{ github.workspace }}/blob-fixture/target/debug/blob
+        run: cargo test --locked -p symbi-runtime --no-default-features --features mcp-client,cedar --test blob_broker -- --ignored --nocapture
