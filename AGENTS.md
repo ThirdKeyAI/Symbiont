@@ -299,6 +299,11 @@ Changed file grants require a new run. See `docs/interactive-terminal-boundary.m
 
 **MCP backend (`mcp-client` feature).** A manifest can carry an `[mcp]` block (`server`, `tool`, optional `field_map`) to route the tool to an upstream MCP server over stdio instead of a local binary. Servers are declared in the project’s `mcp-config.toml`; the `~/.symbiont/` fallback is available only outside production. Invocation is SchemaPin-verified fail-closed by default (TOFU key pinning; a post-pin key swap is rejected); `ToolCladExecutor::with_mcp_verification(false)` opts out for local dev. This is how `symbi run` and the DSL `reason()`/`tool_call()` builtins execute real tools — see `docs/mcp-tools.md`.
 
+Blob connections may select the fixed local daemon broker through
+`[servers.blob.blob]`. This path requires scoped credentials, SchemaPin and a
+governed run journal; it never exposes locker mounts or credentials to workers.
+See `docs/mcp-tools.md` and the disposable `blob_broker` integration test.
+
 ## Agent Delegation (chat coordinator)
 
 The `symbi up` chat coordinator advertises `delegate` for valid conversational

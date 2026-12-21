@@ -79,6 +79,7 @@ struct ToolCladSnapshot {
 
 #[cfg(feature = "mcp-client")]
 struct McpDispatchConfig<'a> {
+    run_id: Option<&'a str>,
     enforce_verification: bool,
     boundary: &'a CommandBoundary,
     files: &'a FileAccessPlan,
@@ -396,6 +397,7 @@ impl ToolCladExecutor {
                 &manifest.args,
                 args_json,
                 super::command::exec_was_declared(manifest),
+                manifest.mcp.is_some(),
             )?,
         ))
     }
@@ -406,6 +408,7 @@ impl ToolCladExecutor {
         definitions: &HashMap<String, ArgDef>,
         args_json: &str,
         exec_mode: bool,
+        omit_missing: bool,
     ) -> Result<HashMap<String, String>, String> {
         if let Some(error) = &self.manifest_error {
             return Err(format!("ToolClad configuration error: {error}"));
@@ -436,6 +439,8 @@ impl ToolCladExecutor {
                 return Err(format!("Missing required argument: {}", arg_name));
             } else if let Some(default) = &arg_def.default {
                 super::command::toml_value_to_string(default)
+            } else if omit_missing {
+                continue;
             } else {
                 String::new()
             };
@@ -851,6 +856,7 @@ impl ToolCladExecutor {
             &declared.args,
             &serde_json::to_string(validated).map_err(|e| e.to_string())?,
             super::command::exec_was_declared(declared),
+            true,
         )?;
         let boundary = self.boundary.as_ref().map_err(Clone::clone)?;
         let files = Self::prepare_files(declared, boundary, &normalized)?;
@@ -860,6 +866,7 @@ impl ToolCladExecutor {
             declared,
             &normalized,
             McpDispatchConfig {
+                run_id: None,
                 enforce_verification: self.enforce_mcp_verification,
                 boundary,
                 files: &files,
@@ -893,7 +900,27 @@ impl ToolCladExecutor {
         // Map validated args to upstream tool's expected format
         let upstream_args = map_upstream_args(mcp, &manifest.args, validated);
 
-        let result =
+        let result = if spec.blob.is_some() {
+            if !dispatch.enforce_verification {
+                return Err("Blob broker always requires SchemaPin verification".into());
+            }
+            let files = dispatch.files.descriptor();
+            if files["read"].as_array().is_some_and(|v| !v.is_empty())
+                || dispatch.files.has_output()
+            {
+                return Err("Blob broker does not accept filesystem grants".into());
+            }
+            crate::integrations::mcp::blob_broker::invoke(
+                spec,
+                &mcp.tool,
+                upstream_args,
+                dispatch
+                    .run_id
+                    .ok_or("Blob requires an authorized, audited runtime invocation")?,
+                dispatch.timeout,
+            )
+            .await?
+        } else {
             crate::integrations::mcp::stdio_client::RmcpStdioClient::verified_invoke_with_files(
                 spec,
                 &mcp.tool,
@@ -903,7 +930,8 @@ impl ToolCladExecutor {
                 dispatch.boundary,
                 dispatch.files,
             )
-            .await?;
+            .await?
+        };
 
         // Real evidence envelope (replaces the fabricated "delegated" one).
         Ok(serde_json::json!({
@@ -1131,6 +1159,7 @@ impl ActionExecutor for ToolCladExecutor {
                     &command.args,
                     &serde_json::Value::Object(supplied).to_string(),
                     false,
+                    false,
                 )?;
                 // One validation function for every session path.
                 super::session_executor::validate_session_command(manifest, command, &input)?;
@@ -1181,6 +1210,7 @@ impl ActionExecutor for ToolCladExecutor {
                     name,
                     &definitions,
                     &serde_json::Value::Object(supplied).to_string(),
+                    false,
                     false,
                 )?;
                 let scope = browser
@@ -1264,7 +1294,7 @@ impl ActionExecutor for ToolCladExecutor {
             let spec = registry
                 .get(&mcp.server)
                 .ok_or("MCP server is missing from registry")?;
-            contract_input["mcp_server"] = serde_json::json!({"command": spec.command, "args": spec.args, "env": spec.env, "public_key_url": spec.public_key_url, "public_key_pem": spec.public_key_pem});
+            contract_input["mcp_server"] = serde_json::json!({"command": spec.command, "args": spec.args, "env": spec.env, "public_key_url": spec.public_key_url, "public_key_pem": spec.public_key_pem, "blob": spec.blob});
         }
         // Keep this mutable under all feature combinations without suppressing
         // unused_mut: include the fixed executor's verification mode as well.
@@ -1342,6 +1372,14 @@ impl ActionExecutor for ToolCladExecutor {
             resolved["mcp_tool"] = serde_json::json!(mcp.tool);
             resolved["upstream_arguments"] =
                 serde_json::json!(map_upstream_args(mcp, &manifest.args, &validated));
+            if let Some(blob) = mcp_registry
+                .as_ref()
+                .and_then(|r| r.get(&mcp.server))
+                .and_then(|s| s.blob.as_ref())
+            {
+                resolved["execution_transport"] = serde_json::json!("native_blob_broker");
+                resolved["blob_socket"] = serde_json::json!(blob.socket);
+            }
         }
         PreparedAction::new(
             ProposedAction::ToolCall {
@@ -1432,6 +1470,9 @@ impl ActionExecutor for ToolCladExecutor {
                 let run_deadline = grant.run_deadline();
                 let assignment = grant.outbound_assignment();
                 let effect_journal = grant.effect_journal();
+                let blob_run_id = grant
+                    .worker_origin()
+                    .map(|origin| origin.run_id.to_string());
                 let prepared = grant.into_prepared()?;
                 let snapshot = prepared
                     .backend::<ToolCladSnapshot>()
@@ -1512,6 +1553,7 @@ impl ActionExecutor for ToolCladExecutor {
                                     manifest,
                                     &snapshot.validated,
                                     McpDispatchConfig {
+                                        run_id: blob_run_id.as_deref(),
                                         enforce_verification: snapshot.enforce_mcp_verification,
                                         boundary: &snapshot.boundary,
                                         files: &files,
@@ -2128,7 +2170,18 @@ fn generate_oneshot_tool_def(manifest: &Manifest) -> ToolDefinition {
 
     for (name, def) in &sorted_args {
         let mut prop = serde_json::Map::new();
-        prop.insert("type".to_string(), serde_json::json!("string"));
+        let json_type = if manifest.mcp.is_some() {
+            match def.type_name.as_str() {
+                "integer" | "number" | "boolean" | "array" | "object" => def.type_name.as_str(),
+                _ => "string",
+            }
+        } else {
+            "string"
+        };
+        prop.insert("type".to_string(), serde_json::json!(json_type));
+        if json_type == "array" {
+            prop.insert("items".to_string(), serde_json::json!({}));
+        }
         prop.insert(
             "description".to_string(),
             serde_json::json!(def.description),
@@ -2139,7 +2192,11 @@ fn generate_oneshot_tool_def(manifest: &Manifest) -> ToolDefinition {
         if let Some(default) = &def.default {
             prop.insert(
                 "default".to_string(),
-                serde_json::json!(default.to_string().trim_matches('"')),
+                if manifest.mcp.is_some() {
+                    serde_json::json!(default)
+                } else {
+                    serde_json::json!(default.to_string().trim_matches('"'))
+                },
             );
         }
         properties.insert(name.to_string(), serde_json::Value::Object(prop));
@@ -3777,6 +3834,69 @@ type = "object"
     // call, so the field-mapping logic it depends on is tested directly via
     // `map_upstream_args`, and the full dispatch is covered end-to-end
     // against a real fixture server in `tests/toolclad_mcp.rs`.
+
+    #[cfg(feature = "mcp-client")]
+    #[test]
+    fn mcp_omits_absent_options_and_preserves_typed_and_empty_values() {
+        let manifest: Manifest = toml::from_str(
+            r#"
+[tool]
+name = "blob_fixture"
+version = "1"
+description = "fixture"
+[mcp]
+server = "blob"
+tool = "blob_checkpoint"
+[args.content]
+type = "literal_text"
+[args.count]
+type = "integer"
+[args.context]
+type = "object"
+[args.artifacts]
+type = "array"
+[args.auto_context]
+type = "boolean"
+default = false
+[output]
+format = "json"
+"#,
+        )
+        .unwrap();
+        let executor = ToolCladExecutor::new(vec![("blob_fixture".into(), manifest.clone())]);
+        let (_, absent) = executor.parse_and_validate("blob_fixture", "{}").unwrap();
+        let mcp = manifest.mcp.as_ref().unwrap();
+        assert_eq!(
+            map_upstream_args(mcp, &manifest.args, &absent),
+            serde_json::json!({"auto_context":false})
+                .as_object()
+                .unwrap()
+                .clone()
+        );
+        let (_, supplied) = executor
+            .parse_and_validate(
+                "blob_fixture",
+                r#"{"content":"","count":0,"context":{"branch":"main"},"artifacts":[]}"#,
+            )
+            .unwrap();
+        let mapped = map_upstream_args(mcp, &manifest.args, &supplied);
+        assert_eq!(mapped["content"], "");
+        assert_eq!(mapped["count"], 0);
+        assert_eq!(mapped["context"]["branch"], "main");
+        assert!(mapped["artifacts"].is_array());
+        assert!(executor
+            .parse_and_validate("blob_fixture", r#"{"context":[]}"#)
+            .is_err());
+        let definition = generate_oneshot_tool_def(&manifest);
+        assert_eq!(
+            definition.parameters["properties"]["artifacts"]["type"],
+            "array"
+        );
+        assert_eq!(
+            definition.parameters["properties"]["auto_context"]["default"],
+            false
+        );
+    }
 
     #[cfg(feature = "mcp-client")]
     #[test]

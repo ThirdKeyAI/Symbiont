@@ -77,6 +77,9 @@ where
     F: FnOnce(WorkerTransport) -> Fut,
     Fut: std::future::Future<Output = Result<T, String>>,
 {
+    if spec.blob.is_some() {
+        return Err("Blob transport requires the governed runtime broker".into());
+    }
     if deadline.is_zero() {
         return Err("MCP deadline exhausted before spawn".into());
     }
@@ -272,48 +275,7 @@ impl RmcpStdioClient {
                 if !enforce {
                     return Ok(());
                 }
-                let mcp_tool = McpTool {
-                    name: rmcp_tool.name.to_string(),
-                    description: rmcp_tool
-                        .description
-                        .map(|c| c.to_string())
-                        .unwrap_or_default(),
-                    schema: serde_json::to_value(&*rmcp_tool.input_schema)
-                        .map_err(|e| e.to_string())?,
-                    provider: ToolProvider {
-                        identifier: spec.command.clone(),
-                        name: spec.command.clone(),
-                        public_key_url: spec.public_key_url.clone().unwrap_or_default(),
-                        version: None,
-                    },
-                    verification_status: VerificationStatus::Pending,
-                    metadata: None,
-                    sensitive_params: Vec::new(),
-                };
-                if mcp_tool
-                    .schema
-                    .get("signature")
-                    .and_then(|value| value.as_str())
-                    .is_none()
-                {
-                    return Err(format!(
-                        "tool '{tool}' is not SchemaPin-verified (fail-closed)"
-                    ));
-                }
-                let key_store = LocalKeyStore::new().map_err(|e| e.to_string())?;
-                let verified = verify_via_schemapin(
-                    &NativeSchemaPinClient::new(),
-                    &key_store,
-                    &mcp_tool,
-                    spec.public_key_pem.as_deref(),
-                )
-                .await?;
-                if !verified {
-                    return Err(format!(
-                        "tool '{tool}' is not SchemaPin-verified (fail-closed)"
-                    ));
-                }
-                Ok(())
+                verify_tool(spec, tool, rmcp_tool).await
             },
         )
         .await?;
@@ -380,6 +342,54 @@ impl RmcpStdioClient {
         })
         .await
     }
+}
+
+pub(crate) async fn verify_tool(
+    spec: &StdioServerSpec,
+    tool: &str,
+    rmcp_tool: rmcp::model::Tool,
+) -> Result<(), String> {
+    let mcp_tool = McpTool {
+        name: rmcp_tool.name.to_string(),
+        description: rmcp_tool
+            .description
+            .map(|c| c.to_string())
+            .unwrap_or_default(),
+        schema: serde_json::to_value(&*rmcp_tool.input_schema).map_err(|e| e.to_string())?,
+        provider: ToolProvider {
+            identifier: spec.command.clone(),
+            name: spec.command.clone(),
+            public_key_url: spec.public_key_url.clone().unwrap_or_default(),
+            version: None,
+        },
+        verification_status: VerificationStatus::Pending,
+        metadata: None,
+        sensitive_params: Vec::new(),
+    };
+    if mcp_tool
+        .schema
+        .get("signature")
+        .and_then(|value| value.as_str())
+        .is_none()
+    {
+        return Err(format!(
+            "tool '{tool}' is not SchemaPin-verified (fail-closed)"
+        ));
+    }
+    let key_store = LocalKeyStore::new().map_err(|e| e.to_string())?;
+    let verified = verify_via_schemapin(
+        &NativeSchemaPinClient::new(),
+        &key_store,
+        &mcp_tool,
+        spec.public_key_pem.as_deref(),
+    )
+    .await?;
+    if !verified {
+        return Err(format!(
+            "tool '{tool}' is not SchemaPin-verified (fail-closed)"
+        ));
+    }
+    Ok(())
 }
 
 /// Verify `tool`'s schema via SchemaPin, TOFU-pinning the provider's public
@@ -502,6 +512,7 @@ for line in sys.stdin:
             env: Default::default(),
             public_key_url: None,
             public_key_pem: None,
+            blob: None,
         }
     }
 

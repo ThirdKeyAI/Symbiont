@@ -20,6 +20,7 @@ async fn lists_and_calls_echo_tool_over_stdio() {
         env: Default::default(),
         public_key_url: None,
         public_key_pem: None,
+        blob: None,
     };
 
     let tools =
@@ -52,6 +53,7 @@ async fn enforce_blocks_unverified_tool() {
         env: Default::default(),
         public_key_url: None,
         public_key_pem: None,
+        blob: None,
     };
     let mut args = serde_json::Map::new();
     args.insert("text".into(), serde_json::json!("hi"));

@@ -2,6 +2,8 @@
 //!
 //! Provides secure MCP client implementation with schema verification
 
+#[cfg(feature = "mcp-client")]
+pub(crate) mod blob_broker;
 pub mod client;
 pub mod project;
 #[cfg(feature = "mcp-client")]
