@@ -1470,6 +1470,7 @@ impl ActionExecutor for ToolCladExecutor {
                 let run_deadline = grant.run_deadline();
                 let assignment = grant.outbound_assignment();
                 let effect_journal = grant.effect_journal();
+                #[cfg(feature = "mcp-client")]
                 let blob_run_id = grant
                     .worker_origin()
                     .map(|origin| origin.run_id.to_string());
