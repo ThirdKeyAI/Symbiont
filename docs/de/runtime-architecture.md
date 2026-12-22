@@ -173,7 +173,7 @@ pub struct ResourceLimits {
 
 ### Sandbox-Architektur
 
-Die Laufzeit liefert vier Host-Isolations-Backends — alle OSS — plus ein separates Hosted-Cloud-Backend (E2B). Drei davon sind nummeriert (Docker, gVisor, Firecracker); `landlock` ist benannt statt nummeriert und bildet einen separaten Zulassungszweig. Es isoliert native beaufsichtigte Worker ohne Container-Daemon. Betreiber wählen das Backend pro Agent über den DSL-Block `with { sandbox = ... }` oder setzen einen Projekt-Standard in `[sandbox] tier = "..."`. Registrierte HTTP- und geplante Agenten koennen Landlock explizit wählen; ohne Sandbox-Angabe bleibt Docker/Tier1 ihr Standard.
+Die Laufzeit liefert vier Host-Isolations-Backends — alle OSS — plus ein separates Hosted-Cloud-Backend (E2B). Drei davon sind nummeriert (Docker, gVisor, Firecracker); `landlock` ist benannt statt nummeriert und bildet einen separaten Zulassungszweig. Es isoliert native beaufsichtigte Worker ohne Container-Daemon. Betreiber wählen das Backend pro Agent über das DSL-Attribut `with sandbox = "..."` oder setzen einen Projekt-Standard in `[sandbox] tier = "..."`. Registrierte HTTP- und geplante Agenten koennen Landlock explizit wählen; ohne Sandbox-Angabe bleibt Docker/Tier1 ihr Standard.
 
 Die Zulassung verwendet `SecurityTier::satisfies`. `Hosted < Tier1 < Tier2 < Tier3`
 ist die nummerierte Leiter. Landlock erfuellt nur eine explizite Landlock-Anforderung
@@ -201,7 +201,7 @@ oder das Minimum ohne Isolation und kann keine Container- oder VM-Anforderung er
 - Erfordert das `firecracker`-Binary plus den passenden `symbi-sandbox-guest` PID-1-Dienst und Supervisor — siehe [`docs/firecracker-setup.md`](/firecracker-setup).
 
 #### Hosted-Ausfuehrung: E2B (keine Stufe)
-E2B ist ein separates Hosted-Cloud-Backend, **kein** Peer von Stufe 1/2/3. Es wird auf `SecurityTier::Hosted` unterhalb von `Tier1` in der nummerierten Leiter abgebildet. Richtlinien verwenden `SecurityTier::satisfies`; Anforderungen des separaten Landlock-Zweigs lehnen Hosted-Ausfuehrung ebenfalls ab. Opt-in ausschliesslich ueber DSL (`with { sandbox = "e2b" }`).
+E2B ist ein separates Hosted-Cloud-Backend, **kein** Peer von Stufe 1/2/3. Es wird auf `SecurityTier::Hosted` unterhalb von `Tier1` in der nummerierten Leiter abgebildet und erfüllt auch keine Landlock-Anforderung. Die kontrollierte Ausführung lehnt es derzeit ab: Die Auswahl von `sandbox = "e2b"` schlägt mit "hosted command transport is unavailable" fehl, ohne Rückfall auf den Host.
 
 ---
 
@@ -236,28 +236,17 @@ let result = agent_bus.request(
 
 ### Sicherheitsfeatures
 
-**Nachrichtenverschlüsselung**: AES-256-GCM für Payload-Schutz
-**Digitale Signaturen**: Ed25519-Signaturen für Authentizität
+**Digitale Signaturen**: Ed25519-Signaturen für Authentizität, ein Schlüssel pro Bus-Instanz
+**Payloads**: nicht verschlüsselt; lokale Nachrichten bleiben innerhalb des Runtime-Prozesses
 **Nachrichtenrouting**: Richtlinienbasierte Routing-Kontrollen
 **Rate Limiting**: Pro-Agent-Nachrichtenraten-Durchsetzung
-
-```rust
-pub struct SecureMessage {
-    pub id: MessageId,
-    pub sender: AgentId,
-    pub recipient: Option<AgentId>,
-    pub encrypted_payload: Vec<u8>,
-    pub signature: Ed25519Signature,
-    pub timestamp: SystemTime,
-}
-```
 
 ### Communication Policy Gate
 
 Das `CommunicationPolicyGate` befindet sich zwischen den DSL-Builtins und dem CommunicationBus. Alle fuenf Inter-Agent-Builtins (`ask`, `delegate`, `send_to`, `parallel`, `race`) werden hindurchgeleitet:
 
 1. **Richtlinienbewertung** -- Cedar-Stil-Regeln werden geprueft, bevor eine Nachricht gesendet wird
-2. **Nachrichtenerstellung** -- `SecureMessage` mit Ed25519-Signatur und AES-256-GCM-Verschluesselung
+2. **Nachrichtenerstellung** -- `SecureMessage` mit Ed25519-Signatur (die Payload ist nicht verschlüsselt)
 3. **Zustellungsverfolgung** -- Nachrichtenstatus und Audit-Spur ueber den CommunicationBus
 4. **Antwortprotokollierung** -- Request/Response-Paare werden mit `RequestId`-Korrelation verfolgt
 
@@ -488,7 +477,6 @@ pub struct AuditEvent {
 **Kommunikationsleistung:**
 - **Nachrichtendurchsatz**: 100.000+ Nachrichten/Sekunde
 - **Nachrichtenlatenz**: <10ms für lokales Routing
-- **Verschlüsselungs-Overhead**: <1ms pro Nachricht
 - **Memory Pooling**: Zero-Allocation-Nachrichtenübertragung
 
 **Kontext & Wissen:**

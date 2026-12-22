@@ -1,6 +1,7 @@
 # Modelo de Segurança
 
-Arquitetura de segurança abrangente garantindo proteção de confiança zero e orientada por políticas para agentes de IA.
+Como o Symbiont contém as ações dos agentes, decide quais podem ser executadas e
+registra o que aconteceu.
 
 ## Outros idiomas
 
@@ -10,88 +11,76 @@ Arquitetura de segurança abrangente garantindo proteção de confiança zero e 
 
 ## Visão Geral
 
-**Em desenvolvimento — acesso de saída opcional:** um perfil do operador vincula cada ferramenta HTTP a uma operação, destino, fonte de credenciais e execução. Projetos existentes permanecem inalterados até a ativação. A [visão geral](outbound-capabilities.md) explica os limites; o [catálogo de controles](/security/README) distingue implementação de evidências de teste preservadas.
+Esta página descreve os controles que o runtime 3.0 implementa. O
+[catálogo de controles de segurança](/security/) mapeia cada controle para o seu
+código e seus testes e separa a implementação das evidências de validação
+preservadas. O [guia de contenção](/containment-branch-guide) lista quais pontos de
+entrada usam cada limite e o que cada implantação precisa fornecer. Um controle
+descrito aqui se aplica apenas aos caminhos que essas páginas listam.
 
-**Cobertura de contenção:** a 1.21.0 acrescenta limites de efeito Docker/gVisor
-selecionados, aprovações exatas de chamadas preparadas, journals protegidos nos
-pontos de entrada cobertos e propriedade independente dos workers. Veja o
-[guia de contenção](/containment-branch-guide) para os caminhos implementados e as
-premissas de implantação. A arquitetura e a configuração de camadas descritas
-abaixo não são evidência de aplicação completa em todos os caminhos. Os comandos
-oneshot do Firecracker, os parsers, o MCP stdio, as sessões PTY e os workers de
-CLI gerenciada usam um transporte de convidado versionado e propriedade
-independente do VMM. As VMs gerenciadas recebem apenas as capacidades de
-ferramentas/inferência emitidas pelo runtime. A execução isolada de navegador
-continua indisponível. A [configuração do Firecracker](/firecracker-setup) descreve
-os requisitos de implantação no convidado e no host; os testes com Docker não
-validam uma implantação em VM.
+### Premissas de confiança
 
-O Symbiont implementa uma arquitetura de segurança em primeiro lugar projetada para ambientes regulamentados e de alta garantia. O modelo de segurança é construído sobre princípios de confiança zero com aplicação abrangente de políticas, sandboxing de várias camadas e auditabilidade criptográfica.
+Os administradores do runtime e do host são considerados confiáveis. Os controles
+abaixo restringem agentes, saídas de modelos, ferramentas e o conteúdo que eles
+leem. Eles não protegem contra alguém que possa alterar o binário do runtime, a
+configuração dele ou o host.
 
-### Princípios de Segurança
+### Princípios
 
-- **Confiança Zero**: Todos os componentes e comunicações são verificados
-- **Defesa em Profundidade**: Múltiplas camadas de segurança sem ponto único de falha
-- **Orientado por Políticas**: Políticas de segurança declarativas aplicadas em tempo de execução
-- **Auditabilidade Completa**: Cada operação registrada com integridade criptográfica
-- **Menor Privilégio**: Permissões mínimas necessárias para operação
+- **Falha fechada:** uma política, um verificador, uma superfície de aprovação ou
+  um armazenamento de auditoria ausente nega a ação em vez de permiti-la.
+- **Menor privilégio:** os sandboxes iniciam sem acesso à rede nem montagens do
+  host, e cada ferramenta recebe apenas os arquivos e as credenciais concedidos à
+  sua invocação.
+- **Autorização exata:** as decisões de política e de aprovação são vinculadas à
+  chamada preparada que será executada, não a um nome de ferramenta nem a uma
+  descrição dela.
+- **Evidência acima de alegações:** as execuções cobertas gravam um journal assinado
+  e encadeado por hash que pode ser verificado posteriormente.
 
 ---
 
-## Sandboxing de Múltiplas Camadas
+## Sandboxing
 
-O runtime entrega três camadas numeradas de isolamento no host (Tier 1 → Tier 3), o backend nomeado `landlock` e um backend de execução hospedada (E2B). As camadas numeradas formam uma escada de isolamento monotonicamente crescente. Nem o `landlock` nem o E2B são pares nessa escada: o Landlock é um backend sem daemon, aplicado pelo kernel, para comandos de execução única, parsers e o processo filho da CLI gerenciada, documentado em [Landlock (workers nativos)](#landlock-daemon-free); o E2B executa em infraestrutura de terceiros e é documentado separadamente abaixo.
+Comandos, parsers, servidores MCP stdio e workers de CLI gerenciada são executados
+em um sandbox escolhido por configuração. Selecione um por agente na DSL com
+`with sandbox = "..." { }`, ou defina um padrão de projeto com
+`[sandbox] tier = "..."` em `symbiont.toml`. O runtime não escolhe uma camada com
+base em avaliação de risco.
 
-```mermaid
-graph TB
-    A[Risk Assessment Engine] --> B{Risk Level}
+| Camada | Nome na configuração | Limite | Observações |
+|------|-------------|----------|-------|
+| Host de desenvolvimento | `none` (`tier0`) | Nenhum | Exige `SYMBIONT_ALLOW_UNISOLATED=1`; recusado em produção |
+| Landlock | `landlock` | Controle de acesso do kernel sobre um processo nativo | Somente Linux; sem daemon |
+| Camada 1 | `docker` (`tier1`) | Contêiner | Padrão |
+| Camada 2 | `gvisor` (`tier2`) | Contêiner sobre o kernel em espaço de usuário do gVisor | Exige `runsc` |
+| Camada 3 | `firecracker` (`tier3`) | microVM KVM | Exige um kernel e uma imagem de rootfs |
+| Hospedada | `e2b` | Nenhum neste host | Indisponível; veja abaixo |
 
-    B -->|Low Risk| C[Tier 1: Docker]
-    B -->|Medium Risk| D[Tier 2: gVisor]
-    B -->|High Risk| E[Tier 3: Firecracker]
+Todas as camadas no host são entregues no runtime de código aberto. Quais delas um
+host pode executar depende do sistema operacional; consulte o
+[suporte a plataformas](/getting-started#platform-support).
 
-    A -.->|Opt-in via DSL| H[Hosted: E2B]
-
-    subgraph "Tier 1: Container Isolation"
-        C1[Container Runtime]
-        C2[Resource Limits]
-        C3[Network Isolation]
-        C4[Read-only Filesystem]
-    end
-
-    subgraph "Tier 2: User-space Kernel"
-        D1[System Call Interception]
-        D2[Memory Protection]
-        D3[I/O Virtualization]
-        D4[Enhanced Isolation]
-    end
-
-    subgraph "Tier 3: microVM"
-        E1[KVM Hardware Virtualization]
-        E2[Dedicated Kernel]
-        E3[Read-only Rootfs]
-        E4[Per-execution Lifecycle]
-    end
-
-    subgraph "Hosted: third-party cloud"
-        H1[No on-host isolation]
-        H2[Trust assumption: provider]
-        H3[Quick-start, no setup]
-    end
-
-    C --> C1
-    D --> D1
-    E --> E1
-    H --> H1
-```
-
-> **Toda camada de isolamento no host — landlock, Docker, gVisor e Firecracker — é entregue no runtime OSS.** Operadores escolhem a camada por agente via o bloco DSL `with { sandbox = ... }`, ou definem um padrão de projeto via `[sandbox] tier = "..."` em `symbiont.toml`. O E2B é opt-in apenas via DSL (`with { sandbox = "e2b" }`) e intencionalmente não é exposto como um valor de `[sandbox] tier`. As camadas que um host pode executar dependem do sistema operacional; consulte o [suporte a plataformas](getting-started.md#platform-support).
->
 > Isolamento forte é uma base, não um upsell. As camadas permanecem no runtime de
 > código aberto para que a comunidade possa ler, auditar e reproduzir o limite do
 > qual depende. A atestação do convidado é o caso mais claro: uma impressão digital
 > sobre fontes que você não pode ler não atesta nada, por isso o serviço convidado é
 > de código aberto justamente por ser um controle de segurança.
+
+### Caminhos de projeto protegidos
+
+Todas as camadas recusam uma montagem ou raiz que exporia a própria configuração do
+projeto ou o armazenamento de auditoria: `symbiont.toml`, `toolclad.toml`,
+`mcp-config.toml`, `scope`, `agents`, `tools`, `policies`, `.symbiont` e `.git`.
+A verificação é feita contra caminhos canônicos nas duas direções, de modo que
+montar um diretório pai de um caminho protegido também é recusado.
+
+### Host de desenvolvimento (`none`)
+
+`tier = "none"` executa comandos como processos comuns do host. Ele fornece
+controles de ciclo de vida de processos, não contenção. Exige
+`SYMBIONT_ALLOW_UNISOLATED=1` e é recusado sempre que `SYMBIONT_ENV=production`,
+mesmo com essa variável definida.
 
 <a id="landlock-daemon-free"></a>
 
@@ -102,7 +91,7 @@ nativos e um supervisor delegado gerenciado externamente. Ele não precisa de
 imagem nem de daemon de contêiner. O Docker continua sendo o padrão. Veja
 [configuração e migração do serviço](/landlock-supervision).
 
-**Configuração:** selecione `with { sandbox = "landlock" }` por agente ou defina
+**Configuração:** selecione `with sandbox = "landlock"` por agente ou defina
 `[sandbox] tier = "landlock"` em `symbiont.toml`. Agentes registrados por HTTP e
 agendados devem selecioná-lo explicitamente; o padrão continua Docker/Tier1. Os tetos de
 somente leitura e de escrita vêm de `[sandbox.roots]`, compartilhado com os demais
@@ -155,7 +144,7 @@ funcional.
 `abi_floor` não restaura o limite mais fraco. Cargas de trabalho que exigem
 serviços Unix, pares de datagrama, `io_uring` ou executáveis de compatibilidade
 precisam usar um backend supervisionado adequado. Os descritores de auditoria
-incluem a versão 3 do limite, a admissão compartilhada e a supervisão por cgroup,
+incluem a versão 5 do limite, a admissão compartilhada e a supervisão por cgroup,
 o requisito efetivo de ABI, os escopos de sinal/socket, a política de sockets, a
 recusa de rings e a política de descritores herdados.
 
@@ -205,67 +194,58 @@ estabelecem resistência adaptativa a escapes. O
 vida dos cgroups. Veja o
 [contrato Landlock do kernel](https://docs.kernel.org/userspace-api/landlock.html).
 
-### Camada 1: Isolamento Docker
+### Camada 1: Docker
 
-**Casos de Uso:**
-- Tarefas de desenvolvimento confiáveis
-- Processamento de dados de baixa sensibilidade
-- Operações de ferramentas internas
+Configure em `[sandbox.docker]` no `symbiont.toml`. Os padrões são:
 
-**Recursos de Segurança:**
-```yaml
-docker_security:
-  memory_limit: "512MB"
-  cpu_limit: "0.5"
-  network_mode: "none"
-  read_only_root: true
-  security_opts:
-    - "no-new-privileges:true"
-    - "seccomp:default"
-  capabilities:
-    drop: ["ALL"]
-    add: ["SETUID", "SETGID"]
+```toml
+[sandbox.docker]
+image = "python:3.12-slim"
+memory_limit = "512m"
+cpu_limit = 1.0
+pids_limit = 128
+network_mode = "none"
+user = "65534:65534"
+working_dir = "/workspace"
 ```
 
-**Proteção contra Ameaças:**
-- Isolamento de processos do host
-- Prevenção de esgotamento de recursos
-- Controle de acesso à rede
-- Proteção do sistema de arquivos
+O runtime sempre aplica:
 
-### Camada 2: Isolamento gVisor
+- Todas as capabilities do Linux removidas, nenhuma adicionada de volta, e
+  `no-new-privileges`
+- Um usuário numérico não root; root e usuários não numéricos são rejeitados
+- Limites de processos, arquivos abertos, core dumps e tamanho de arquivo
+- Namespaces privados de IPC e cgroup
+- Remoção do contêiner após cada execução
 
-**Casos de Uso:**
-- Cargas de trabalho de produção padrão
-- Processamento de dados sensíveis
-- Integração de ferramentas externas
+`network_mode` aceita apenas `none` ou `bridge`. Namespaces do host e
+compartilhados são recusados, e `bridge` é recusado em produção. Agentes que
+precisam fazer requisições de saída usam ferramentas HTTP governadas; veja
+[capacidades de saída](/outbound-capabilities). `extra_flags` aceita apenas
+`--label=value`. Veja [contenção Docker](/docker-containment) para o contrato
+completo.
 
-**Recursos de Segurança:**
-- Implementação de kernel em espaço de usuário
-- Filtragem e tradução de chamadas do sistema
-- Limites de proteção de memória
-- Validação de solicitações de E/S
+### Camada 2: gVisor
 
-**Configuração:**
-```yaml
-gvisor_security:
-  runtime: "runsc"
-  platform: "ptrace"
-  network: "sandbox"
-  file_access: "exclusive"
-  debug: false
-  strace: false
+O gVisor executa a camada Docker sob o runtime OCI `runsc`, que intercepta as
+chamadas de sistema do contêiner em um kernel em espaço de usuário. A superfície de
+ataque do kernel do host diminui na mesma medida; o hardening do Docker descrito
+acima continua se aplicando.
+
+```toml
+[sandbox.gvisor]
+runtime_name = "runsc"   # registered Docker runtime name
+runsc_binary = "runsc"   # binary used for the preflight check
+
+[sandbox.gvisor.docker]
+# The same keys as [sandbox.docker]
 ```
 
-**Proteção Avançada:**
-- Isolamento de vulnerabilidades do kernel
-- Interceptação de chamadas do sistema
-- Prevenção de corrupção de memória
-- Mitigação de ataques de canal lateral
+**Pré-requisitos:** Instale o [`runsc`](https://gvisor.dev/docs/user_guide/install/)
+e registre-o como runtime do Docker em `/etc/docker/daemon.json`. `symbi doctor`
+informa se o `runsc` está acessível.
 
-**Pré-requisitos:** Instale [`runsc`](https://gvisor.dev/docs/user_guide/install/) e registre-o como runtime do Docker em `/etc/docker/daemon.json`. `symbi doctor` reporta se `runsc` está acessível.
-
-### Camada 3: microVM Firecracker
+### Camada 3: Firecracker
 
 **Casos de Uso:**
 - Cargas de trabalho de mais alto isolamento (código não confiável, multi-tenant, dados regulamentados)
@@ -275,7 +255,7 @@ gvisor_security:
 **Recursos de Segurança:**
 - Virtualização de hardware via KVM
 - microVM por execução com kernel + rootfs fornecidos pelo operador
-- Sistema de arquivos raiz somente leitura por padrão
+- Sistema de arquivos raiz somente leitura; um rootfs gravável é rejeitado
 - Sem superfície de kernel compartilhada com o host
 - **Atestação do convidado:** o handshake verifica a versão do protocolo e uma
   impressão digital das fontes do serviço convidado, e recusa uma imagem obsoleta ou
@@ -302,7 +282,7 @@ mem_mib           = 512
 rootfs_read_only  = true
 ```
 
-**Pré-requisitos:** O operador deve fornecer (a) uma imagem de kernel compatível com Firecracker e (b) uma imagem de sistema de arquivos raiz com o serviço convidado compilado correspondente. **Veja [`docs/firecracker-setup.md`](firecracker-setup.md) para um guia rápido passo a passo, o contrato de init dentro da VM e uma checklist de hardening.** `symbi doctor` reporta se o binário `firecracker` está acessível.
+**Pré-requisitos:** O operador deve fornecer (a) uma imagem de kernel compatível com Firecracker e (b) uma imagem de sistema de arquivos raiz com o serviço convidado compilado correspondente. **Veja [`docs/firecracker-setup.md`](/firecracker-setup) para um guia rápido passo a passo, o contrato de init dentro da VM e uma checklist de hardening.** `symbi doctor` reporta se o binário `firecracker` está acessível.
 
 Uma vez que você tenha ambos os artefatos, faça scaffolding de um projeto tier3 com:
 
@@ -316,161 +296,75 @@ symbi init --profile assistant --sandbox tier3 \
 
 ### Execução hospedada: E2B
 
-**O E2B é um backend de sandbox em nuvem hospedado, não uma camada de isolamento no host.** Fica fora da escada Tier 1 → Tier 3 e é documentado aqui para fins de completude.
-
-**O que é:** O código roda na infraestrutura do E2B via API HTTPS deles; o runtime envia apenas um cliente HTTP. Defina `E2B_API_KEY` e selecione-o por agente com `with { sandbox = "e2b" }`. Não há flag `--sandbox e2b` no `symbi init` — o E2B é intencionalmente opt-in apenas via DSL, pois representa um modelo de confiança diferente das camadas no host.
-
-**Casos de uso:**
-- Demos de início rápido e avaliação sem instalar Docker, gVisor ou Firecracker.
-- Ambientes de desenvolvimento onde o operador não pode rodar um host de sandbox (CI sem modo privilegiado, laptops bloqueados, máquinas de desenvolvimento ARM).
-
-**O que não é:**
-- Não é um substituto para isolamento no host. Código, prompts e saídas de ferramentas atravessam a infraestrutura do E2B. Não use para cargas de trabalho com requisitos de privacidade, residência ou conformidade.
-- Não é comparável a Tier 1/2/3 em uma revisão de segurança. O runtime mapeia `E2B → SecurityTier::Hosted`, que ordena **abaixo** de `Tier1` — políticas que exigem isolamento no host (`tier >= Tier1`) rejeitarão a execução hospedada.
-
-**Configuração:** Sem configuração no nível do projeto; defina `E2B_API_KEY` no ambiente e use `with { sandbox = "e2b" }` por agente.
+A DSL e a configuração aceitam `e2b`, mas a execução governada o rejeita com
+"hosted command transport is unavailable". Não há fallback para o host. Na ordem de
+admissão, a execução hospedada não satisfaz nem um requisito de isolamento no host
+nem um requisito de Landlock (`SecurityTier::satisfies`).
 
 ---
 
-## Motor de Políticas
+## Aplicação de Políticas
 
-### Arquitetura de Políticas
+Toda ação que o loop de raciocínio propõe passa por um policy gate antes de ser
+executada. Políticas DSL inline, políticas Cedar e qualquer aprovação humana exigida
+precisam todas permitir um efeito.
 
-O motor de políticas fornece controles de segurança declarativos com aplicação em tempo de execução:
+### Padrão de falha fechada
 
-```mermaid
-graph TB
-    A[Policy Definition] --> B[Policy Parser]
-    B --> C[Policy Store]
-    C --> D[Policy Engine]
-    D --> E[Enforcement Points]
+O loop de raciocínio é de **falha fechada** por padrão. Sem nenhum backend de
+políticas configurado, `DefaultPolicyGate::new()` nega toda ação `ToolCall` e
+`Delegate` com o motivo `"No policy gate configured (DefaultPolicyGate::new is
+fail-closed; wire OpaPolicyGateBridge or pass --insecure-allow-all)"`. Ações
+`Respond` continuam permitidas para que o agente ainda possa responder em texto.
 
-    E --> F[Agent Creation]
-    E --> G[Resource Access]
-    E --> H[Message Routing]
-    E --> I[Tool Invocation]
-    E --> J[Data Operations]
-    E --> CPG[Inter-Agent Policy]
+Somente para desenvolvimento local, o modo permissivo permite todas as ações:
 
-    K[Audit Logger] --> L[Policy Violations]
-    E --> K
+- `symbi up --insecure-allow-all`, ou
+- `SYMBI_INSECURE_ALLOW_ALL=1` para `symbi up` e `symbi run`.
+
+O runtime imprime um banner de aviso na inicialização e registra toda ação avaliada
+nesse modo. As execuções de [melhoria governada](/governed-improvements) o recusam.
+
+<a id="cedar-policy-engine"></a>
+
+### Políticas Cedar
+
+[Cedar](https://www.cedarpolicy.com/) é o backend de políticas padrão e está
+incluído em todos os binários publicados. `symbi up` e `symbi run` carregam
+`policies/*.cedar` na inicialização em um `CedarPolicyGate` que nega por padrão. Sem
+arquivos de política presentes, eles recorrem ao padrão de falha fechada descrito
+acima.
+
+As requisições usam estes nomes:
+
+| Elemento | Formato |
+|---------|------|
+| Principal | `Agent::"<agent-id>"` (o UUID do agente) |
+| Resposta em texto | `Action::"respond"` |
+| Chamada de ferramenta | `Action::"tool_call::<tool-name>"` |
+| Delegação | `Action::"delegate::<target-agent>"` |
+
+Por exemplo, para impedir que qualquer agente delegue para `billing`:
+
+```cedar
+forbid(
+    principal,
+    action == Action::"delegate::billing",
+    resource
+);
 ```
 
-### Tipos de Políticas
+Teste uma decisão sem executar um agente com `symbi policy evaluate`, que lê um
+evento de chamada de ferramenta e informa permissão ou negação para um diretório de
+políticas. Usuários da biblioteca podem remover o Cedar do `symbi-runtime` com
+`--no-default-features`; o binário `symbi` sempre o inclui.
 
-#### Políticas de Controle de Acesso
-
-Definem quem pode acessar quais recursos sob quais condições:
-
-```rust
-policy secure_data_access {
-    allow: read(sensitive_data) if (
-        user.clearance >= "secret" &&
-        user.need_to_know.contains(data.classification) &&
-        session.mfa_verified == true
-    )
-
-    deny: export(data) if data.contains_pii == true
-
-    require: [
-        user.background_check.current,
-        session.secure_connection,
-        audit_trail = "detailed"
-    ]
-}
-```
-
-#### Políticas de Fluxo de Dados
-
-Controlam como os dados se movem através do sistema:
-
-```rust
-policy data_flow_control {
-    allow: transform(data) if (
-        source.classification <= target.classification &&
-        user.transform_permissions.contains(operation.type)
-    )
-
-    deny: aggregate(datasets) if (
-        any(datasets, |d| d.privacy_level > operation.privacy_budget)
-    )
-
-    require: differential_privacy for statistical_operations
-}
-```
-
-#### Políticas de Uso de Recursos
-
-Gerenciam alocação de recursos computacionais:
-
-```rust
-policy resource_governance {
-    allow: allocate(resources) if (
-        user.resource_quota.remaining >= resources.total &&
-        operation.priority <= user.max_priority
-    )
-
-    deny: long_running_operations if system.maintenance_mode
-
-    require: supervisor_approval for high_memory_operations
-}
-```
-
-### Motor de Avaliação de Políticas
-
-```rust
-pub trait PolicyEngine {
-    async fn evaluate_policy(
-        &self,
-        context: PolicyContext,
-        action: Action
-    ) -> PolicyDecision;
-
-    async fn register_policy(&self, policy: Policy) -> Result<PolicyId>;
-    async fn update_policy(&self, policy_id: PolicyId, policy: Policy) -> Result<()>;
-}
-
-pub enum PolicyDecision {
-    Allow,
-    Deny { reason: String },
-    AllowWithConditions { conditions: Vec<PolicyCondition> },
-    RequireApproval { approver: String },
-}
-```
-
-### Otimização de Performance
-
-**Cache de Políticas:**
-- Avaliação de políticas compiladas para performance
-- Cache LRU para decisões frequentes
-- Avaliação em lote para operações em massa
-- Tempos de avaliação sub-milissegundo
-
-**Atualizações Incrementais:**
-- Atualizações de políticas em tempo real sem reinicialização
-- Implantação de políticas versionadas
-- Capacidades de rollback para erros de políticas
-
-### Motor de Políticas Cedar (Feature `cedar`)
-
-O Symbiont integra a [linguagem de políticas Cedar](https://www.cedarpolicy.com/) para autorização formal. O Cedar permite políticas de controle de acesso granulares e auditáveis que são avaliadas no gate de políticas do loop de raciocínio.
-
-**Habilitado por padrão desde v1.14.x:** O Cedar faz parte do conjunto de features padrão do `symbi-runtime` e está incluído em todo binário publicado (crates.io, Docker, tarballs do GitHub Release). `symbi up` e `symbi run` auto-conectam o `CedarPolicyGate` a partir de arquivos `policies/*.cedar` no startup; quando ao menos um arquivo de política está presente, o gate é construído com `deny_by_default()` e cada arquivo `.cedar` é carregado como uma política nomeada. Quando nenhum arquivo de política está presente, o runtime recorre ao `DefaultPolicyGate::new()` fail-closed (que nega toda ação `ToolCall` e `Delegate`). Para desabilitar o Cedar completamente — em builds que fixam o `OpaPolicyGateBridge` ou um `ReasoningPolicyGate` personalizado — compile com `cargo build --no-default-features --features "keychain,vector-lancedb"`.
-
-```bash
-cargo build --features cedar
-```
-
-**Capacidades principais:**
-- **Verificação formal**: Políticas Cedar podem ser analisadas estaticamente para correção
-- **Autorização granular**: Controle de acesso baseado em entidades com permissões hierárquicas
-- **Integração com loop de raciocínio**: `CedarPolicyGate` implementa a trait `ReasoningPolicyGate`, avaliando cada ação proposta contra políticas Cedar antes da execução
-- **Trilha de auditoria**: Todas as decisões de políticas Cedar são registradas com contexto completo
+Usuários do SDK podem conectar o `CedarPolicyGate` diretamente:
 
 ```rust
 use symbi_runtime::reasoning::cedar_gate::CedarPolicyGate;
 
-// Criar um portão de políticas Cedar com postura deny-by-default
+// Create a Cedar policy gate with deny-by-default stance
 let cedar_gate = CedarPolicyGate::deny_by_default();
 let agent_id = symbi_runtime::types::AgentId::new();
 let (journal, audit) = symbi_runtime::reasoning::run_audit::open_run_journal(
@@ -485,282 +379,175 @@ let runner = ReasoningLoopRunner::builder()
     .build();
 ```
 
-### Padrão do Policy Gate do Loop de Raciocínio (após auditoria v1.13.0)
+### Escopo de políticas por superfície
 
-O loop de raciocínio em `symbi up` e `symbi run` é **fail-closed** por padrão. `DefaultPolicyGate::new()` retorna `LoopDecision::Deny` para cada ação `ToolCall` e `Delegate`, com o motivo `"No policy gate configured (DefaultPolicyGate::new is fail-closed; wire OpaPolicyGateBridge or pass --insecure-allow-all)"`. Ações `Respond` permanecem permitidas para que o agente ainda possa produzir saída de texto.
+Os pontos de entrada não compartilham um mesmo modelo de ameaças: `symbi run` e o
+servidor de entrada HTTP despacham chamadas de ferramentas reais, o `symbi shell`
+tem suas próprias ferramentas de edição de arquivos, e o coordenador de chat do
+`symbi up` não executa nenhuma ferramenta. Por isso, as políticas são organizadas em
+camadas:
 
-Essa mudança fecha a lacuna em que o binário de produção anteriormente fixava `DefaultPolicyGate::permissive()` em hard-code e silenciosamente permitia toda ação — veja `SECURITY_AUDIT.md` C2 para a trilha de auditoria.
+- `policies/*.cedar`: **compartilhadas**, carregadas pelo gate de todas as
+  superfícies.
+- `policies/<surface>/*.cedar`: carregadas **apenas** pela superfície que nomeiam.
 
-Operadores têm dois caminhos:
+Os nomes das superfícies são `run`, `coordinator`, `http-input`, `managed-cli`,
+`eval`, `shell`, `scheduler` e `mcp-server`. O `symbi up` constrói um gate por
+superfície, de modo que uma concessão para agentes de webhook não assistidos não
+alcança o caminho de chat do operador. Eles compartilham uma única fila de
+escalonamento, de modo que as ações retidas chegam aos mesmos aprovadores.
 
-1. **Conectar um backend de política real** (recomendado): construa `CedarPolicyGate`, `OpaPolicyGateBridge` ou sua própria implementação da trait `ReasoningPolicyGate` e passe-a para o runner.
-2. **Optar por modo permissivo para desenvolvimento local**: passe `--insecure-allow-all` para `symbi up` / `symbi run`, ou defina `SYMBI_INSECURE_ALLOW_ALL=1`. Um banner de múltiplas linhas é impresso em stderr toda vez que o runtime inicia nesse modo, e `tracing::warn!` dispara em cada ação avaliada.
+Reserve o diretório plano para regras que se aplicam em todo lugar e coloque tudo o
+que for específico de ferramentas sob a sua superfície. O Mode B lê
+`policies/managed-cli/`, não `policies/run/`: uma política no diretório errado não é
+carregada em lugar nenhum e parece o mesmo que não ter política. Quando um gate cai
+no padrão de falha fechada, o log nomeia os dois diretórios pesquisados.
 
-O construtor legado `permissive()` foi renomeado para `permissive_for_dev_only()` e marcado como `#[doc(hidden)]` para desencorajar uso incidental em caminhos de código de produção.
+### Políticas de efeito inline
 
-#### Escopo de políticas por superfície (desde a v1.19.0)
+Definições de agentes podem conter blocos `policy` que restringem efeitos
+independentemente do Cedar. O runtime aplica um subconjunto fixo: regras `allow` e
+`deny` cujos seletores são strings literais, arrays de strings ou booleanos. Regras
+não suportadas, incluindo `require:` e `audit:`, fazem a invocação falhar antes de
+qualquer chamada ao provedor.
 
-Antes, todos os pontos de entrada carregavam o mesmo conjunto plano de `policies/*.cedar`, de modo que um `permit` escrito para um deles se aplicava silenciosamente a todos. Os pontos de entrada não compartilham modelo de ameaças: `symbi run` e o servidor de entrada HTTP despacham chamadas reais de ferramentas, `symbi shell` expõe seu próprio conjunto de ferramentas de edição de arquivos, e o coordenador de chat do `symbi up` não executa ferramenta alguma.
-
-As políticas agora são aplicadas em camadas:
-
-- `policies/*.cedar` — **compartilhadas**, carregadas pelo gate de todas as superfícies.
-- `policies/<surface>/*.cedar` — carregadas **apenas** pela superfície que nomeiam.
-
-Os nomes de superfície são `run`, `coordinator`, `http-input`, `managed-cli`, `eval` e `shell`. O `symbi up` constrói um gate por superfície (`coordinator` e `http-input`) em vez de um compartilhado, de modo que uma permissão destinada a agentes de webhook não supervisionados não alcança o caminho de chat do operador, e vice-versa. Ambos continuam compartilhando uma única fila de escalonamento, para que ações retidas cheguem aos mesmos aprovadores.
-
-Arquivos planos permanecem globais, então nenhum deployment existente muda de comportamento até criar um subdiretório. Reserve o diretório plano para regras que realmente se aplicam em todo lugar e coloque o que for específico de ferramentas sob a sua superfície. Note que o Mode B lê `policies/managed-cli/`, não `policies/run/` — iniciar um subprocesso gerenciado tem um raio de impacto diferente do loop de raciocínio em processo, e uma política deixada no diretório errado não é carregada por nada, embora pareça idêntica a não ter escrito nenhuma.
-
-Quando um gate cai para fail-closed, o log nomeia os dois diretórios que pesquisou.
-
-#### Endurecimento de transporte do backend OPA
-
-Ao usar `OpaPolicyGateBridge` com `SYMBIONT_OPA_URL`, o cliente **recusa HTTP em texto puro para um host não-loopback** e falha de forma fechada (nega) — caso contrário, um atacante na rota poderia forjar uma decisão `allow`. O texto puro só é permitido para loopback (um sidecar OPA local) ou quando `SYMBIONT_OPA_ALLOW_INSECURE=1` está definido (somente para testes locais). Defina `SYMBIONT_OPA_AUTH_TOKEN` para enviar um token bearer em cada consulta de autorização. Use `https://` para qualquer endpoint OPA remoto.
-
-### Política de Comunicação Inter-Agente
-
-O `CommunicationPolicyGate` aplica regras de autorização para toda a comunicação inter-agente. Cada chamada por `ask`, `delegate`, `send_to`, `parallel` ou `race` é avaliada contra as regras de política antes da execução.
-
-**Estrutura das regras:**
-- **Condições**: `SenderIs(agent)`, `RecipientIs(agent)`, `Always`, compostos `All`/`Any`
-- **Efeitos**: `Allow` ou `Deny { reason }`
-- **Prioridade**: Regras avaliadas da prioridade mais alta para a mais baixa; a primeira correspondência vence
-- **Padrão**: Allow (compatível com versões anteriores — projetos existentes funcionam sem alteração)
-
-**A negação de política é uma falha firme** — o agente chamador recebe um erro através do loop ORGA e pode raciocinar sobre ele. Todas as mensagens inter-agente são assinadas criptograficamente via Ed25519 e criptografadas com AES-256-GCM.
-
-Exemplo de política: impedir que um agente worker delegue para outros agentes:
-```cedar
-forbid(
-    principal == Agent::"worker",
-    action == Action::"delegate",
-    resource
-);
+```symbi
+policy shared {
+    deny: ["shell", "delegate::untrusted"]
+}
 ```
+
+Veja [políticas de efeito inline](/inline-policies) para as regras suportadas e os
+pontos de entrada que as aplicam.
+
+### Transporte do backend OPA
+
+Ao usar `OpaPolicyGateBridge` com `SYMBIONT_OPA_URL`, o cliente **recusa HTTP em
+texto plano para um host que não seja loopback** e falha de forma fechada (nega),
+porque um atacante no caminho poderia, de outra forma, falsificar uma decisão
+`allow`. Texto plano é permitido apenas para loopback (um sidecar OPA local) ou
+quando `SYMBIONT_OPA_ALLOW_INSECURE=1` está definido (somente testes locais).
+Defina `SYMBIONT_OPA_AUTH_TOKEN` para enviar um bearer token com cada consulta de
+autorização. Use `https://` para qualquer endpoint OPA remoto.
+
+### Comunicação entre agentes
+
+O `CommunicationPolicyGate` avalia toda chamada `ask`, `delegate`, `send_to`,
+`parallel` e `race` antes que ela seja executada.
+
+- **Condições:** `SenderIs(agent)`, `RecipientIs(agent)`, `Always` e as compostas
+  `All`/`Any`
+- **Efeitos:** `Allow` ou `Deny { reason }`
+- **Prioridade:** as regras são avaliadas da maior prioridade para a menor; a
+  primeira correspondência vence
+- **Padrão:** negar. Apenas o servidor REPL de desenvolvimento opta por um gate
+  permissivo.
+
+Uma negação é devolvida ao agente chamador como um erro sobre o qual ele pode
+raciocinar.
+
+As mensagens no barramento local são assinadas com Ed25519, usando uma chave por
+instância do barramento. Elas **não são criptografadas**: o payload trafega em texto
+plano dentro do processo. Mensagens em barramento remoto carregam JWTs AgentPin para
+identificar o agente remetente.
 
 ---
 
-## Segurança Criptográfica
+## Aprovação Humana
 
-### Assinaturas Digitais
+Algumas chamadas não podem ser executadas até que uma pessoa aprove exatamente
+aquela chamada. Uma chamada precisa de aprovação quando seu manifesto ToolClad exige
+aprovação humana, ou quando o nome da ferramenta está listado em
+`SYMBIONT_REQUIRE_APPROVAL_TOOLS` (separado por vírgulas, lido pelo `symbi up`).
 
-Todas as operações relevantes para segurança são assinadas criptograficamente:
+1. O gate retém a chamada na fila de escalonamento compartilhada com um único prazo.
+2. Uma superfície de aprovação mostra a requisição completa. Uma requisição expirada
+   não pode ser aprovada e não permite nenhum efeito.
+3. A aprovação emite um recibo exato, de uso único, vinculado à chamada preparada,
+   ao principal, à sessão e ao contexto confiável. A avaliação de políticas, a
+   verificação do recibo e o registro de auditoria obrigatório anterior ao efeito
+   ainda são executados antes do dispatch.
 
-**Algoritmo de Assinatura:** Ed25519 (RFC 8032)
-- **Tamanho da Chave:** Chaves privadas de 256 bits, chaves públicas de 256 bits
-- **Tamanho da Assinatura:** 512 bits (64 bytes)
-- **Performance:** 70.000+ assinaturas/segundo, 25.000+ verificações/segundo
+As superfícies de aprovação são:
 
-```rust
-pub struct MessageSignature {
-    pub signature: Vec<u8>,
-    pub algorithm: SignatureAlgorithm,
-    pub public_key: Vec<u8>,
-}
+- `symbi run --approval-terminal [--approval-timeout SECONDS]`, que lê a resposta do
+  terminal controlador, nunca de um pipe nem do stdin de um worker
+- O painel Gate no `symbi-shell` (Ctrl+G)
+- A API de aprovação autenticada do runtime
 
-impl AuditEvent {
-    pub fn sign(&mut self, private_key: &PrivateKey) -> Result<()> {
-        let message = self.serialize_for_signing()?;
-        self.signature = private_key.sign(&message);
-        Ok(())
-    }
+Sem uma delas, chamadas que exigem aprovação falham de forma fechada. O registro de
+auditoria identifica o aprovador como a conta de sistema operacional do operador
+local do runtime; ele não verifica um indivíduo. Veja
+[ciclo de vida da aprovação](/approval-lifecycle) e
+[chamadas preparadas](/prepared-calls).
 
-    pub fn verify(&self, public_key: &PublicKey) -> bool {
-        let message = self.serialize_for_signing().unwrap();
-        public_key.verify(&message, &self.signature)
-    }
-}
-```
-
-### Gerenciamento de Chaves
-
-**Armazenamento de Chaves:**
-- Integração com Módulo de Segurança de Hardware (HSM)
-- Suporte a enclave seguro para proteção de chaves
-- Rotação de chaves com intervalos configuráveis
-- Backup e recuperação de chaves distribuídos
-
-**Hierarquia de Chaves:**
-- Chaves de assinatura raiz para operações do sistema
-- Chaves por agente para assinatura de operações
-- Chaves efêmeras para criptografia de sessão
-- Chaves externas para verificação de ferramentas
-
-> **Recurso planejado** — A API `KeyManager` mostrada abaixo é parte do roteiro de segurança e ainda não está disponível na versão atual. A implementação atual fornece utilitários de chave via `KeyUtils` em `crypto.rs`.
-
-```rust
-pub struct KeyManager {
-    hsm: HardwareSecurityModule,
-    key_store: SecureKeyStore,
-    rotation_policy: KeyRotationPolicy,
-}
-
-impl KeyManager {
-    pub async fn generate_agent_keys(&self, agent_id: AgentId) -> Result<KeyPair>;
-    pub async fn rotate_keys(&self, key_id: KeyId) -> Result<KeyPair>;
-    pub async fn revoke_key(&self, key_id: KeyId) -> Result<()>;
-}
-```
-
-### Padrões de Criptografia
-
-**Criptografia Simétrica:** AES-256-GCM
-- Chaves de 256 bits com criptografia autenticada
-- Nonces únicos para cada operação de criptografia
-- Dados associados para vinculação de contexto
-
-**Criptografia Assimétrica:** X25519 + ChaCha20-Poly1305
-- Troca de chaves de curva elíptica
-- Cifra de fluxo com criptografia autenticada
-- Sigilo perfeito para frente
-
-**Criptografia de Mensagens:**
-```rust
-pub fn encrypt_message(
-    plaintext: &[u8],
-    recipient_public_key: &PublicKey,
-    sender_private_key: &PrivateKey
-) -> Result<EncryptedMessage> {
-    let shared_secret = sender_private_key.diffie_hellman(recipient_public_key);
-    let nonce = generate_random_nonce();
-    let ciphertext = ChaCha20Poly1305::new(&shared_secret)
-        .encrypt(&nonce, plaintext)?;
-
-    Ok(EncryptedMessage {
-        nonce,
-        ciphertext,
-        sender_public_key: sender_private_key.public_key(),
-    })
-}
-```
+A crate separada `symbi-approval-relay` é uma biblioteca independente que coloca um
+prompt de terminal em corrida com o Slack e aceita o que responder primeiro. Ela
+oculta os argumentos e mantém um log simples. O runtime não a utiliza, e ela não
+acrescenta uma verificação por segundo canal.
 
 ---
 
-## Auditoria e Conformidade
+## Auditoria
 
-### Trilha de Auditoria Criptográfica
+### Journal de execução protegido
 
-Dois subsistemas mantêm um registro assinado e encadeado por hash: a cadeia de
-auditoria do crítico (`crates/runtime/src/reasoning/critic_audit.rs`, verificada
-com `verify_chain` / `verify_chain_anchored`) e os transcripts de sessão
-(`crates/runtime/src/session/transcript.rs`). A estrutura abaixo descreve essas
-cadeias.
+O `symbi run` comum e gerenciado, as requisições de raciocínio HTTP, as execuções
+ORGA agendadas, a rota MCP `invoke_agent`, o chat do coordenador e as respostas em
+plataformas de chat gravam um journal protegido em `.symbiont/governed/`. Cada
+registro é assinado com Ed25519, anexado de forma durável e encadeado por hash, e os
+registros vinculados a uma invocação carregam o run ID dela. A CLI imprime o run ID,
+o caminho do journal e a chave pública antes da inferência. Se o journal não puder
+ser aberto ou um registro obrigatório não puder ser gravado, a execução para antes
+de novos efeitos.
 
-Esta branch também acrescenta journals de execução protegidos obrigatórios para a
-CLI comum/gerenciada, o HTTP, o ORGA agendado e a execução padrão de
-`reason()`/`tool_call()` no DSL. Eles são privados, acrescentados de forma
-durável, assinados com Ed25519 e encadeados por hash; os registros vinculados a
-uma invocação incluem o ID da execução. Veja
-[auditoria de execução](/run-audit) para o formato real, a custódia das chaves, a
-verificação e os desfechos terminais incompletos.
+Verifique uma execução posteriormente com a chave pública e o run ID que você
+guardou:
 
-Isso ainda fica aquém de um log de auditoria de todo o sistema. A interface
-subjacente `JournalWriter` continua permitindo um writer em memória com buffer em
-outros caminhos ou a injeção explícita pelo SDK; nem todos os journals internos
-delegados são expostos ao operador. Os caminhos diretos de LLM/composição e outros
-caminhos de raciocínio do shell ainda precisam ser migrados. A estrutura de evento
-ilustrativa abaixo descreve as cadeias de crítico/transcript, não o formato de
-transmissão do journal de execução protegido.
-
-Um evento nessas cadeias se parece com:
-
-```rust
-pub struct AuditEvent {
-    pub event_id: Uuid,
-    pub timestamp: SystemTime,
-    pub agent_id: AgentId,
-    pub event_type: AuditEventType,
-    pub details: serde_json::Value,
-    pub signature: Ed25519Signature,
-    pub previous_hash: Hash,
-    pub event_hash: Hash,
-}
+```bash
+symbi audit inspect .symbiont/governed/<journal> --public-key <HEX> --run-id <UUID>
 ```
 
-**Tipos de Eventos de Auditoria:**
-- Eventos do ciclo de vida do agente (criação, término)
-- Decisões de avaliação de políticas
-- Alocação e uso de recursos
-- Envio e roteamento de mensagens
-- Invocações de ferramentas externas
-- Violações de segurança e alertas
+O comando informa resultados incompletos ou desconhecidos sem reexecutar nenhum
+trabalho. Os journals protegidos atualmente exigem Unix. Veja
+[auditoria de execução](/run-audit) para o formato, a custódia de chaves e os
+limites de cobertura.
 
-### Encadeamento de Hash
+O `ReasoningLoopRunner::builder()` do SDK exige um journal explícito.
+`BufferedJournal` serve apenas para testes e exibição e não oferece durabilidade.
 
-Eventos são vinculados em uma cadeia imutável:
+### Outros registros assinados
 
-```rust
-impl AuditChain {
-    pub fn append_event(&mut self, mut event: AuditEvent) -> Result<()> {
-        event.previous_hash = self.last_hash;
-        event.event_hash = self.calculate_event_hash(&event);
-        event.sign(&self.signing_key)?;
-
-        self.events.push(event.clone());
-        self.last_hash = event.event_hash;
-
-        self.verify_chain_integrity()?;
-        Ok(())
-    }
-
-    pub fn verify_integrity(&self) -> Result<bool> {
-        for (i, event) in self.events.iter().enumerate() {
-            // Verify signature
-            if !event.verify(&self.public_key) {
-                return Ok(false);
-            }
-
-            // Verify hash chain
-            if i > 0 && event.previous_hash != self.events[i-1].event_hash {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-}
-```
+- A cadeia de auditoria do crítico (`reasoning/critic_audit.rs`) é um tipo de
+  biblioteca assinado e encadeado por hash que os pontos de entrada entregues não
+  utilizam.
+- Os transcripts de sessão são assinados e encadeados por hash, mas exigem a feature
+  `session`, desativada por padrão.
 
 ---
 
-## Relay de Aprovação Humana (`symbi-approval-relay`)
+## Autenticação da API do Runtime
 
-Quando uma decisão de política retorna `require: approval`, a ação é bloqueada até que um revisor humano a aprove ou negue. `symbi-approval-relay` é o crate que leva essas solicitações a um humano e traz a decisão de volta, mantendo ambos os trechos auditáveis.
-
-### Design de canal duplo
-
-O relay é **de canal duplo** por design: cada aprovação percorre dois caminhos independentes e ambos precisam concordar antes que o runtime desbloqueie a ação.
-
-- **Canal primário** — uma superfície interativa para o revisor (adaptador de chat, interface web, prompt de CLI). É onde o revisor lê a solicitação e decide.
-- **Canal de atestado** — um caminho de verificação independente (por exemplo, um callback assinado, um segundo operador ou uma confirmação fora de banda). O runtime não desbloqueará apenas com uma aprovação do canal primário.
-
-Essa estrutura derrota o caso de comprometimento de canal único — um atacante que toma o canal primário ainda não consegue conceder aprovações, porque o canal de atestado não compartilha confiança com ele.
-
-### O que o relay transporta
-
-Cada solicitação de aprovação em trânsito carrega:
-- A identidade do agente (ancorada por AgentPin) e a decisão de política que disparou a solicitação
-- O contexto completo da ação — invocação de ferramenta, recurso, argumentos — com hash para que os revisores possam confirmar que aprovaram *esta* ação e não uma substituída
-- Um prazo após o qual a solicitação é automaticamente negada
-- IDs de correlação para que a trilha de auditoria vincule as decisões dos dois canais de volta a uma única ação
-
-Aprovações e negações são registradas na mesma cadeia de auditoria criptograficamente resistente a adulteração que qualquer outra decisão do runtime. Um humano dizendo "sim" é uma decisão no log, não um desvio dele.
-
-### Onde é usado
-
-- Políticas Cedar que emitem veredictos `RequireApproval { approver: "..." }`
-- Chamadas de ferramentas destrutivas ou de alto privilégio mediadas por hooks `approval` do ToolClad
-- Tarefas agendadas configuradas com `one_shot = true` mais uma política de aprovação
-- Qualquer bloco `policy` de DSL que nomeie `require: <role>_approval`
-
-Se nenhum relay estiver configurado, ações mediadas por aprovação falham de forma fechada — são negadas, não permitidas silenciosamente.
+`symbi up --api-keys-file PATH` protege `/api/v1/*` com um armazenamento de chaves.
+Crie chaves com `symbi api-key create KEY_ID --file PATH`. O comando imprime a chave
+uma única vez, e apenas o hash Argon2 dela é gravado no arquivo, um armazenamento
+JSON mantido com modo `0600`. O antigo `SYMBIONT_API_TOKEN` único ainda funciona,
+mas está obsoleto e registra um aviso.
 
 ---
 
-## Segurança de Ferramentas com SchemaPin
+## Segurança de Ferramentas
 
-### Processo de Verificação de Ferramentas
+O Symbiont fornece duas camadas complementares para a segurança de ferramentas:
 
-Ferramentas externas são verificadas usando assinaturas criptográficas:
+- **SchemaPin**: verificação criptográfica de esquemas de ferramentas MCP (identidade e integridade)
+- **[ToolClad](/toolclad)**: contratos declarativos de ferramentas com validação de argumentos, aplicação de escopo, prevenção de injeção e geração de políticas Cedar
+
+O ToolClad governa *como* as ferramentas são executadas (validação de entrada,
+limites de escopo, captura de evidências). O SchemaPin governa *se* a identidade de
+uma ferramenta deve ser confiável (verificação de assinatura, fixação de chaves).
+
+### Verificação SchemaPin
 
 ```mermaid
 sequenceDiagram
@@ -778,107 +565,90 @@ sequenceDiagram
     Runtime-->>Agent: Allow/Deny Tool Use
 ```
 
-> **A verificação do SchemaPin é puramente criptográfica** — validação de assinatura e fixação de chaves (TOFU). Ela não realiza nenhuma revisão de comportamento de ferramentas por IA ou por humanos; essa é uma capacidade separada e planejada, descrita na seção *Revisão de Ferramentas Orientada por IA* mais abaixo.
+A verificação de esquemas MCP é **aplicada por padrão**
+(`enforce_mcp_verification = true`), incluindo o `call_tool` do SDK. Uma chave
+ausente ou um esquema não assinado bloqueia a invocação. Uma entrada de servidor
+pode provisionar sua chave com `public_key_pem`; caso contrário, a chave é fixada no
+armazenamento local de chaves no primeiro uso (TOFU). O desenvolvimento local pode
+desativar a verificação com `ToolCladExecutor::with_mcp_verification(false)`; a
+produção rejeita essa desativação. Veja
+[ferramentas MCP](/mcp-tools#verification-and-local-development).
 
-### Confiança no Primeiro Uso (TOFU)
+A verificação é puramente criptográfica. Ela não analisa o que uma ferramenta faz.
 
-**Processo de Fixação de Chaves:**
-1. Primeiro encontro com um provedor de ferramentas
-2. Verificar a chave pública do provedor através de canais externos
-3. Fixar a chave pública no armazenamento de confiança local
-4. Usar a chave fixada para todas as verificações futuras
+Separadamente, `symbi schemapin pin` e `symbi schemapin verify` fixam e conferem o
+hash da entrada de cada servidor MCP em `.mcp.json`, para uso em hooks de início de
+sessão.
 
-> **Recurso planejado** — A API `TOFUKeyStore` mostrada abaixo é parte do roteiro de segurança e ainda não está disponível na versão atual.
+### Broker Blob governado
 
-```rust
-pub struct TOFUKeyStore {
-    pinned_keys: HashMap<ProviderId, PinnedKey>,
-    trust_policies: Vec<TrustPolicy>,
-}
+A integração [Blob](/mcp-tools#blob-task-handoffs) expõe apenas as cinco
+ferramentas de armazenamento do Blob por meio de uma conexão, pertencente ao
+runtime, com um daemon local. O runtime fixa o endpoint e o token com escopo antes
+da autorização Cedar e verifica a assinatura SchemaPin do Blob; essa verificação não
+pode ser desativada. Nenhuma credencial do daemon, montagem do locker ou processo do
+host chega a um worker em sandbox. O conteúdo armazenado continua sendo entrada não
+confiável.
 
-impl TOFUKeyStore {
-    pub async fn pin_key(&mut self, provider: ProviderId, key: PublicKey) -> Result<()> {
-        if self.pinned_keys.contains_key(&provider) {
-            return Err("Key already pinned for provider");
-        }
+### HTTP de saída
 
-        self.pinned_keys.insert(provider, PinnedKey {
-            public_key: key,
-            pinned_at: SystemTime::now(),
-            trust_level: TrustLevel::Unverified,
-        });
-
-        Ok(())
-    }
-
-    pub fn verify_tool(&self, tool: &MCPTool) -> VerificationResult {
-        if let Some(pinned_key) = self.pinned_keys.get(&tool.provider_id) {
-            if pinned_key.public_key.verify(&tool.schema_hash, &tool.signature) {
-                VerificationResult::Trusted
-            } else {
-                VerificationResult::SignatureInvalid
-            }
-        } else {
-            VerificationResult::UnknownProvider
-        }
-    }
-}
-```
-
-### Revisão de Ferramentas Orientada por IA
-
-Análise de segurança automatizada antes da aprovação de ferramentas:
-
-**Componentes de Análise:**
-- **Detecção de Vulnerabilidades**: Correspondência de padrões contra assinaturas de vulnerabilidades conhecidas
-- **Detecção de Código Malicioso**: Identificação de comportamento malicioso baseada em ML
-- **Análise de Uso de Recursos**: Avaliação de requisitos de recursos computacionais
-- **Avaliação de Impacto na Privacidade**: Manuseio de dados e implicações de privacidade
-
-> **Recurso planejado** — A API `SecurityAnalyzer` mostrada abaixo é parte do roteiro de segurança e ainda não está disponível na versão atual.
-
-```rust
-pub struct SecurityAnalyzer {
-    vulnerability_patterns: VulnerabilityDatabase,
-    ml_detector: MaliciousCodeDetector,
-    resource_analyzer: ResourceAnalyzer,
-    privacy_assessor: PrivacyAssessor,
-}
-
-impl SecurityAnalyzer {
-    pub async fn analyze_tool(&self, tool: &MCPTool) -> SecurityAnalysis {
-        let mut findings = Vec::new();
-
-        // Vulnerability pattern matching
-        findings.extend(self.vulnerability_patterns.scan(&tool.schema));
-
-        // ML-based detection
-        let ml_result = self.ml_detector.analyze(&tool.schema).await?;
-        findings.extend(ml_result.findings);
-
-        // Resource usage analysis
-        let resource_risk = self.resource_analyzer.assess(&tool.schema);
-
-        // Privacy impact assessment
-        let privacy_impact = self.privacy_assessor.evaluate(&tool.schema);
-
-        SecurityAnalysis {
-            tool_id: tool.id.clone(),
-            risk_score: calculate_risk_score(&findings),
-            findings,
-            resource_requirements: resource_risk,
-            privacy_impact,
-            recommendation: self.generate_recommendation(&findings),
-        }
-    }
-}
-```
+As ferramentas HTTP governadas alcançam a rede apenas por meio de
+[capacidades de saída](/outbound-capabilities) pertencentes ao operador, que
+vinculam cada ferramenta a uma operação nomeada, um destino, uma fonte de
+credenciais e um tempo de vida.
 
 ---
 
 ## Scanner de Skills ClawHavoc
 
-O scanner ClawHavoc fornece defesa em nível de conteúdo para skills de agentes. Cada arquivo de skill é varrido linha por linha antes do carregamento, e descobertas com severidade Crítica ou Alta bloqueiam a execução da skill.
+O scanner ClawHavoc fornece defesa em nível de conteúdo para skills de agentes. Os arquivos de texto reconhecidos são varridos antes do carregamento. Descobertas Críticas ou Altas fazem a varredura falhar. Falhas de descoberta/leitura, links, arquivos especiais e violações de limites também fazem a varredura falhar; uma varredura parcial nunca é reportada como limpa.
+
+A varredura de conteúdo é habilitada por padrão e opcional por meio de `SkillsConfig::scan_enabled`.
+Quem usa a biblioteca deve aplicar os status de varredura e de assinatura em `LoadedSkill`.
+A verificação se aplica ao pacote capturado; ela não torna imutáveis leituras ou
+execuções posteriores a partir do diretório original.
+
+### Leituras confinadas e verificação de assinatura
+
+O carregamento e a varredura de skills mantêm handles de diretório e recusam links
+dentro do pacote. O loader varre o texto de instruções capturado que ele retorna, de
+modo que substituir o `SKILL.md` depois da leitura não consegue introduzir
+instruções não varridas. Raízes de skills que sejam symlinks são recusadas; aliases
+confiáveis de caminhos pai são resolvidos no momento da seleção.
+
+A verificação de assinatura primeiro cria um snapshot privado limitado a 1.000
+arquivos, 20 níveis de diretório, 16 MiB por arquivo e 64 MiB no total. Isso inclui
+assets binários e o arquivo de assinatura. Pacotes grandes demais ou com links são
+rejeitados antes da verificação criptográfica. As assinaturas agora usam o envelope
+`symbi-skill-v2`; assinaturas antigas somente da raiz são recusadas e precisam ser
+refeitas com `symbi skills sign DIR --key KEY.pem --domain publisher.example`.
+
+`verify_skill_with_discovery(path, discovery, expected_domain)` exige uma autoridade
+DNS confiável explícita e um documento de descoberta obtido por meio dessa
+autoridade. Ela confere o domínio declarado pela assinatura e deriva o nome, o hash
+de conteúdo, o manifesto e o identificador de chave a partir do conteúdo capturado e
+da chave confiável. O envelope assinado vincula o formato, o domínio normalizado, o
+nome, o identificador de chave, o timestamp de assinatura e o manifesto ordenado
+completo. Cada entrada do manifesto calcula o hash do conteúdo do arquivo
+separadamente do seu caminho, evitando limites ambíguos entre caminho e conteúdo. O
+timestamp é uma alegação do publicador, não uma evidência de tempo confiável. Pins
+em cache identificam chaves; eles não verificam o conteúdo atual. Loaders sem um
+documento de descoberta reportam o conteúdo assinado como não verificado.
+`symbi skills verify` sai com código diferente de zero em todas as falhas de
+verificação ou de descoberta, e `symbi skills scan` sai com código diferente de zero
+em varreduras incompletas.
+
+O envelope é um array JSON UTF-8 compacto nesta ordem: formato, domínio, nome,
+identificador de chave, timestamp e um objeto ordenado lexicograficamente que mapeia
+caminhos UTF-8 portáveis, separados por barras, para digests de conteúdo
+`sha256:HEX`. Apenas o arquivo `.schemapin.sig` da raiz é excluído. O payload é
+assinado com ECDSA P-256 e SHA-256; o `.schemapin.sig` mantém os nomes dos campos de
+metadados, com `schemapin_version = "symbi-skill-v2"` e
+`skill_hash = SHA256(payload)`. Os consumidores precisam suportar esse formato;
+verificadores de skill SchemaPin antigos não conseguem verificá-lo. As assinaturas
+de esquemas de ferramentas e os documentos de descoberta mantêm seus protocolos
+existentes. O `scripts/resign_skill.sh` exige o executável atualizado e verifica a
+identidade do publicador antes de substituir a assinatura publicada.
 
 ### Modelo de Severidade
 
@@ -926,7 +696,7 @@ O scanner ClawHavoc fornece defesa em nível de conteúdo para skills de agentes
 O tipo de regra `AllowedExecutablesOnly` restringe quais executáveis uma skill de agente pode invocar:
 
 ```rust
-// Apenas permitir estes executáveis — todo o resto é bloqueado
+// Only allow these executables — everything else is blocked
 ScanRule::AllowedExecutablesOnly(vec![
     "python3".into(),
     "node".into(),
@@ -936,23 +706,27 @@ ScanRule::AllowedExecutablesOnly(vec![
 
 ### Regras Personalizadas
 
-Padrões específicos de domínio podem ser adicionados junto com os padrões ClawHavoc:
+Adicione regras junto com os padrões ClawHavoc usando `SkillScanner::with_custom_rules`:
 
 ```rust
-let mut scanner = SkillScanner::new();
-scanner.add_custom_rule(
-    "block-internal-api",
-    r"internal\.corp\.example\.com",
-    ScanSeverity::High,
-    "References to internal API endpoints are not allowed in skills",
-);
+let scanner = SkillScanner::with_custom_rules(vec![
+    ScanRule::DenyContentPattern(r"internal\.corp\.example\.com".into()),
+    ScanRule::DenyFileReference(".env.production".into()),
+    ScanRule::DenyShellPattern(r"curl[^|]*\|\s*sh".into()),
+]);
 ```
+
+Descobertas de `DenyContentPattern` e `DenyFileReference` têm severidade Aviso,
+portanto são reportadas, mas não fazem a varredura falhar. Descobertas de
+`DenyShellPattern` são Críticas e fazem.
 
 ---
 
 ## Sanitização de Caracteres Invisíveis (`symbi-invis-strip`)
 
-`symbi-invis-strip` é um crate utilitário sem dependências usado em todo o runtime para remover caracteres que são renderizados como nada mas alteram o significado — o payload clássico para ataques de prompt injection e evasão de políticas.
+`symbi-invis-strip` é uma crate sem dependências que remove caracteres que são
+renderizados como nada mas alteram o significado, um veículo comum para prompt
+injection.
 
 ### O que ele remove
 
@@ -967,358 +741,126 @@ scanner.add_custom_rule(
 
 ### Onde é executado
 
-- Payloads de chat e webhooks de entrada — antes de chegarem ao orquestrador
-- Argumentos de chamadas de ferramentas — antes de chegarem à avaliação Cedar
-- Conteúdo DSL de skills e agentes — antes do scanner e do parser
+O runtime o chama em um único lugar: nos valores do tipo de argumento
+`agent_summary` do ToolClad. Ali ele é uma limpeza de melhor esforço, não um
+controle do qual a segurança dependa. Entradas de chat, payloads de webhook, outros
+argumentos de ferramentas e conteúdo de skills não são limpos; para esses, confie na
+política, na validação de argumentos e no scanner de skills.
 
-### Remoção opcional de marcação
-
-A variante opt-in `sanitize_field_with_markup` remove adicionalmente:
-- Comentários HTML `<!-- ... -->`
-- Blocos de código delimitados por crases triplas
-
-A remoção de marcação é apropriada para superfícies onde marcação oculta pelo renderizador não tem uso legítimo — por exemplo, campos curtos de justificativa de política ou metadados apenas para exibição. Ela **não** é aplicada a campos que legitimamente carregam markdown ou código (como fontes de agentes, corpos de políticas ou saídas de ferramentas).
+A variante opcional `sanitize_field_with_markup` também remove comentários HTML
+`<!-- ... -->` e blocos de código cercados. Use-a apenas em campos onde marcação
+oculta não tem uso legítimo.
 
 ---
 
 ## Linter de Políticas Cedar
 
-`.github/scripts/lint-cedar-policies.py` é um passe de análise estática que roda em cada arquivo `.cedar` no repositório. Ele captura uma classe de ataque na qual um fluxo de autoria malicioso (ou comprometido) escreve uma política que *parece* correta mas contém caracteres que produzem uma decisão de autorização diferente da que o revisor espera.
+`.github/scripts/lint-cedar-policies.py` verifica arquivos `.cedar` em busca de
+políticas que *parecem* corretas, mas contêm caracteres que mudam a decisão.
 
-### O que ele captura
+- **Homóglifos** em literais de action e principal, como o `а` cirílico (U+0430) no
+  lugar do `a` latino. Os nomes de resource não são verificados.
+- **Caracteres de controle invisíveis** dentro de identificadores, literais de string
+  ou entre tokens.
 
-- **Identificadores homóglifos** — `а` cirílico (U+0430) se passando por `a` latino, `ο` grego (U+03BF) como `o` latino e outros sósias em nomes de principal/action/resource.
-- **Caracteres de controle invisíveis** dentro de identificadores, literais de string ou entre tokens.
-
-### Onde é executado
-
-- **Hook de pre-commit** — bloqueia commits que introduzam qualquer uma das classes de problemas.
-- **CI** — a mesma checagem é um job de teste obrigatório, de modo que commits que contornam o hook (via `--no-verify`) ainda falham no CI.
-
-Combinado com `symbi-invis-strip` no caminho de dados, o linter fecha o vetor do caminho de autoria: truques invisíveis não podem entrar no repositório, e quaisquer que escapem em tempo de execução são removidos antes da avaliação de políticas.
+O workflow de CI `test` o executa a cada alteração. O `scripts/pre-commit` executa a
+mesma verificação localmente depois que você o instala como hook do Git.
 
 ---
 
-## Segurança de Rede
+## Controles de Rede
 
-### Comunicação Segura
-
-**Segurança de Camada de Transporte:**
-- TLS 1.3 para todas as comunicações externas
-- TLS mútuo (mTLS) para comunicação serviço-a-serviço
-- Fixação de certificados para serviços conhecidos
-- Sigilo perfeito para frente
-
-**Segurança em Nível de Mensagem:**
-- Criptografia ponta-a-ponta para mensagens de agentes
-- Códigos de autenticação de mensagem (MAC)
-- Prevenção de ataques de replay com timestamps
-- Garantias de ordenação de mensagens
-
-```rust
-pub struct SecureChannel {
-    encryption_key: [u8; 32],
-    mac_key: [u8; 32],
-    send_counter: AtomicU64,
-    recv_counter: AtomicU64,
-}
-
-impl SecureChannel {
-    pub fn encrypt_message(&self, plaintext: &[u8]) -> Result<Vec<u8>> {
-        let counter = self.send_counter.fetch_add(1, Ordering::SeqCst);
-        let nonce = self.generate_nonce(counter);
-
-        let ciphertext = ChaCha20Poly1305::new(&self.encryption_key)
-            .encrypt(&nonce, plaintext)?;
-
-        let mac = Hmac::<Sha256>::new_from_slice(&self.mac_key)?
-            .chain_update(&ciphertext)
-            .chain_update(&counter.to_le_bytes())
-            .finalize()
-            .into_bytes();
-
-        Ok([ciphertext, mac.to_vec()].concat())
-    }
-}
-```
-
-### Isolamento de Rede
-
-**Controle de Rede do Sandbox:**
-- Sem acesso à rede por padrão
-- Lista de permissões explícita para conexões externas
-- Monitoramento de tráfego e detecção de anomalias
-- Filtragem e validação de DNS
-
-**Políticas de Rede:**
-```yaml
-network_policy:
-  default_action: "deny"
-  allowed_destinations:
-    - domain: "api.openai.com"
-      ports: [443]
-      protocol: "https"
-    - ip_range: "10.0.0.0/8"
-      ports: [6333]  # Qdrant (only needed if using optional Qdrant backend)
-      protocol: "http"
-
-  monitoring:
-    log_all_connections: true
-    detect_anomalies: true
-    rate_limiting: true
-```
+- **Sandboxes:** Docker e gVisor iniciam com `network_mode = "none"`; o Landlock nega
+  novos sockets por padrão (`require_network = true`). A produção recusa a rede
+  bridge do Docker e o `require_network = false` do Landlock.
+- **Requisições de saída** passam por ferramentas HTTP governadas e
+  [capacidades de saída](/outbound-capabilities).
+- **Proteção contra SSRF:** URLs vindas de usuários ou manifestos são verificadas
+  pelo `net_guard`, que rejeita esquemas que não sejam HTTP e endereços de loopback,
+  privados, link-local e de metadados de nuvem. A verificação é léxica; ela não
+  resolve DNS, portanto não impede DNS rebinding.
+- **TLS:** a API do runtime serve HTTP simples. Termine o TLS em um proxy reverso à
+  frente do `symbi up`. O cliente OPA recusa texto plano remoto, como descrito
+  acima.
 
 ---
 
-## Resposta a Incidentes
+## Criptografia
 
-### Detecção de Eventos de Segurança
+| Uso | Algoritmo |
+|-----|-----------|
+| Journals de execução protegidos | Assinaturas Ed25519 sobre uma cadeia de hash SHA-256 |
+| Mensagens locais entre agentes | Assinaturas Ed25519, uma chave por barramento; não criptografadas |
+| Assinaturas de skills, SchemaPin, AgentPin | ECDSA P-256 com SHA-256 (ES256) |
+| Chaves de API em repouso | Hashes Argon2 |
+| Artefatos de release | Assinaturas keyless do Sigstore cosign; veja [verificação de releases](/release-verification) |
 
-**Detecção Automatizada:**
-- Monitoramento de violações de políticas
-- Detecção de comportamento anômalo
-- Anomalias de uso de recursos
-- Rastreamento de autenticação falhada
-
-**Classificação de Alertas:**
-```rust
-pub enum ViolationSeverity {
-    Info,       // Normal security events
-    Warning,    // Minor policy violations
-    Error,      // Confirmed security issues
-    Critical,   // Active security breaches
-}
-
-pub struct SecurityEvent {
-    pub id: Uuid,
-    pub timestamp: SystemTime,
-    pub severity: ViolationSeverity,
-    pub category: SecurityEventCategory,
-    pub description: String,
-    pub affected_components: Vec<ComponentId>,
-    pub recommended_actions: Vec<String>,
-}
-```
-
-### Fluxo de Trabalho de Resposta a Incidentes
-
-```mermaid
-graph TB
-    A[Security Event] --> B[Event Classification]
-    B --> C{Severity Level}
-
-    C -->|Info/Low| D[Log Event]
-    C -->|Medium| E[Alert Security Team]
-    C -->|High| F[Automatic Mitigation]
-    C -->|Critical| G[Emergency Response]
-
-    F --> H[Isolate Affected Components]
-    F --> I[Revoke Compromised Credentials]
-    F --> J[Preserve Evidence]
-
-    G --> H
-    G --> K[Notify Leadership]
-    G --> L[External Incident Response]
-```
-
-### Procedimentos de Recuperação
-
-**Recuperação Automatizada:**
-- Reinicialização de agente com estado limpo
-- Rotação de chaves para credenciais comprometidas
-- Atualizações de políticas para prevenir recorrência
-- Verificação de saúde do sistema
-
-**Recuperação Manual:**
-- Análise forense de eventos de segurança
-- Análise de causa raiz e remediação
-- Atualizações de controles de segurança
-- Documentação de incidentes e lições aprendidas
+As chaves do runtime vêm de uma variável de ambiente, de um arquivo ou do keychain do
+sistema operacional. Os segredos também podem vir do HashiCorp Vault ou do OpenBao. A
+feature `fips` encaminha as operações criptográficas pelo `aws-lc-rs` em modo FIPS.
 
 ---
 
-## Melhores Práticas de Segurança
+## Implantação
 
-### Diretrizes de Desenvolvimento
+### Modo de produção
 
-1. **Seguro por Padrão**: Todos os recursos de segurança habilitados por padrão
-2. **Princípio do Menor Privilégio**: Permissões mínimas para todas as operações
-3. **Defesa em Profundidade**: Múltiplas camadas de segurança com redundância
-4. **Falhar com Segurança**: Falhas de segurança devem negar acesso, não conceder
-5. **Auditar Tudo**: Registro completo de operações relevantes para segurança
+Defina `SYMBIONT_ENV=production` em implantações de produção. Valores desconhecidos
+são recusados em vez de tratados como desenvolvimento. O modo de produção recusa,
+entre outras coisas:
 
-### Segurança de Implantação
+- Execução no host de desenvolvimento (`none`)
+- Rede bridge do Docker e `require_network = false` do Landlock
+- Desativação da verificação de esquemas MCP
 
-**Endurecimento do Ambiente:**
-```bash
-# Disable unnecessary services
-systemctl disable cups bluetooth
+### Variáveis de ambiente
 
-# Kernel hardening
-echo "kernel.dmesg_restrict=1" >> /etc/sysctl.conf
-echo "kernel.kptr_restrict=2" >> /etc/sysctl.conf
+| Variável | Efeito |
+|----------|--------|
+| `SYMBIONT_ENV` | `production`/`prod`, `staging`, `development` (padrão) ou `test` |
+| `SYMBIONT_ALLOW_UNISOLATED` | `1` permite a camada `none` fora de produção |
+| `SYMBI_INSECURE_ALLOW_ALL` | `1` habilita o modo permissivo de políticas (somente desenvolvimento) |
+| `SYMBIONT_REQUIRE_APPROVAL_TOOLS` | Nomes de ferramentas, separados por vírgulas, que exigem aprovação humana no `symbi up` |
+| `SYMBIONT_OPA_URL`, `SYMBIONT_OPA_AUTH_TOKEN`, `SYMBIONT_OPA_ALLOW_INSECURE` | Localização do backend OPA, bearer token e exceção de texto plano somente para loopback |
+| `SYMBIONT_SANDBOX_SUPERVISOR`, `SYMBIONT_SANDBOX_STATE_DIR` | Binário do supervisor de sandbox e diretório de estado compartilhado |
+| `SYMBIONT_API_TOKEN` | Token antigo da API do runtime; obsoleto em favor de `--api-keys-file` |
 
-# File system security
-mount -o remount,nodev,nosuid,noexec /tmp
-```
+### Imagem de contêiner
 
-**Segurança de Contêineres:**
-```dockerfile
-# Use minimal base image
-FROM scratch
-COPY --from=builder /app/symbiont /bin/symbiont
-
-# Run as non-root user
-USER 1000:1000
-
-# Set security options
-LABEL security.no-new-privileges=true
-```
-
-### Segurança Operacional
-
-**Lista de Verificação de Monitoramento:**
-- [ ] Monitoramento de eventos de segurança em tempo real
-- [ ] Rastreamento de violações de políticas
-- [ ] Detecção de anomalias de uso de recursos
-- [ ] Monitoramento de autenticação falhada
-- [ ] Rastreamento de expiração de certificados
-
-**Procedimentos de Manutenção:**
-- Atualizações e patches de segurança regulares
-- Rotação de chaves programada
-- Revisão e atualizações de políticas
-- Auditoria de segurança e testes de penetração
-- Testes do plano de resposta a incidentes
+A imagem publicada é baseada em `debian:bookworm-slim`, instala
+`/usr/local/bin/symbi` e é executada como o usuário sem privilégios `symbi`. Veja
+[Docker](/docker) para tags e exemplos de compose.
 
 ---
 
-## Configuração de Segurança
+## Relato de Vulnerabilidades e Suporte
 
-### Variáveis de Ambiente
-
-```bash
-# Cryptographic settings
-export SYMBIONT_CRYPTO_PROVIDER=ring
-export SYMBIONT_KEY_STORE_TYPE=hsm
-export SYMBIONT_HSM_CONFIG_PATH=/etc/symbiont/hsm.conf
-
-# Audit settings
-export SYMBIONT_AUDIT_ENABLED=true
-export SYMBIONT_AUDIT_STORAGE=/var/audit/symbiont
-export SYMBIONT_AUDIT_RETENTION_DAYS=2555  # 7 years
-
-# Security policies
-export SYMBIONT_POLICY_ENFORCEMENT=strict
-export SYMBIONT_DEFAULT_SANDBOX_TIER=gvisor
-export SYMBIONT_TOFU_ENABLED=true
-```
-
-### Arquivo de Configuração de Segurança
-
-```toml
-[security]
-# Cryptographic settings
-crypto_provider = "ring"
-signature_algorithm = "ed25519"
-encryption_algorithm = "chacha20_poly1305"
-
-# Key management
-key_rotation_interval_days = 90
-hsm_enabled = true
-hsm_config_path = "/etc/symbiont/hsm.conf"
-
-# Audit settings
-audit_enabled = true
-audit_storage_path = "/var/audit/symbiont"
-audit_retention_days = 2555
-audit_compression = true
-
-# Sandbox security
-default_sandbox_tier = "gvisor"
-sandbox_escape_detection = true
-resource_limit_enforcement = "strict"
-
-# Network security
-tls_min_version = "1.3"
-certificate_pinning = true
-network_isolation = true
-
-# Policy enforcement
-policy_enforcement_mode = "strict"
-policy_violation_action = "deny_and_alert"
-emergency_override_enabled = false
-
-[tofu]
-enabled = true
-key_verification_required = true
-trust_on_first_use_timeout_hours = 24
-automatic_key_pinning = false
-```
+Relate vulnerabilidades de forma privada para security@thirdkey.ai, não em uma issue
+pública. A versão 3.0.x recebe correções de segurança. A 2.0.x recebe correções
+críticas no código do próprio Symbiont até 2027-01-31. Veja o
+[SECURITY.md](https://github.com/ThirdKeyAI/Symbiont/blob/main/SECURITY.md) para os
+tempos de resposta e a política de divulgação, e a
+[verificação de releases](/release-verification) para conferir a procedência de um
+binário.
 
 ---
 
-## Métricas de Segurança
+## Não Implementado
 
-### Indicadores-Chave de Performance
+O runtime atualmente **não** fornece:
 
-**Operações de Segurança:**
-- Latência de avaliação de políticas: média <1ms
-- Taxa de geração de eventos de auditoria: 10.000+ eventos/segundo
-- Tempo de resposta a incidentes de segurança: <5 minutos
-- Throughput de operações criptográficas: 70.000+ ops/segundo
-
-**Métricas de Conformidade:**
-- Taxa de conformidade de políticas: >99,9%
-- Integridade da trilha de auditoria: 100%
-- Taxa de falsos positivos de eventos de segurança: <1%
-- Tempo de resolução de incidentes: <24 horas
-
-**Avaliação de Risco:**
-- Tempo de aplicação de patches de vulnerabilidades: <48 horas
-- Efetividade dos controles de segurança: >95%
-- Precisão de detecção de ameaças: >99%
-- Objetivo de tempo de recuperação: <1 hora
-
----
-
-## Melhorias Futuras
-
-### Criptografia Avançada
-
-**Criptografia Pós-Quântica:**
-- Algoritmos pós-quânticos aprovados pelo NIST
-- Esquemas híbridos clássico/pós-quântico
-- Planejamento de migração para ameaças quânticas
-
-**Criptografia Homomórfica:**
-- Computação que preserva privacidade em dados criptografados
-- Esquema CKKS para aritmética aproximada
-- Integração com fluxos de trabalho de aprendizado de máquina
-
-**Provas de Conhecimento Zero:**
-- zk-SNARKs para verificação de computação
-- Autenticação que preserva privacidade
-- Geração de provas de conformidade
-
-### Segurança Aprimorada por IA
-
-**Análise de Comportamento:**
-- Aprendizado de máquina para detecção de anomalias
-- Análise de segurança preditiva
-- Resposta adaptativa a ameaças
-
-**Resposta Automatizada:**
-- Controles de segurança auto-curativos
-- Geração dinâmica de políticas
-- Classificação inteligente de incidentes
+- Chaves protegidas por HSM, rotação de chaves ou mensagens criptografadas entre
+  agentes
+- Terminação TLS, TLS mútuo ou fixação de certificados na API do runtime
+- Detecção, classificação ou resposta automatizada a incidentes
+- Revisão por IA do comportamento de ferramentas antes do uso
+- Criptografia pós-quântica
 
 ---
 
 ## Próximos Passos
 
-- **[Contribuir](/contributing)** - Diretrizes de desenvolvimento de segurança
-- **[Arquitetura de Runtime](/runtime-architecture)** - Detalhes de implementação técnica
-- **[Referência da API](/api-reference)** - Documentação da API de segurança
-
-O modelo de segurança do Symbiont fornece proteção de nível empresarial adequada para indústrias regulamentadas e ambientes de alta garantia. Sua abordagem em camadas garante proteção robusta contra ameaças em evolução, mantendo a eficiência operacional.
+- **[Controles de segurança e evidências](/security/)**: o catálogo de controles
+- **[Guia de contenção](/containment-branch-guide)**: quais caminhos cada limite cobre
+- **[Arquitetura do runtime](/runtime-architecture)**: como os componentes se encaixam
+- **[Contribuindo](/contributing)**: diretrizes de desenvolvimento de segurança

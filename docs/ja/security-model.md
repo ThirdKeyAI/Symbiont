@@ -1,6 +1,6 @@
 # セキュリティモデル
 
-AIエージェントに対してゼロトラスト、ポリシー駆動型保護を確保する包括的なセキュリティアーキテクチャ。
+Symbiont がエージェントのアクションをどのように封じ込め、どのアクションの実行を許可するかを決定し、何が起きたかを記録するかを説明します。
 
 ## 目次
 
@@ -9,72 +9,45 @@ AIエージェントに対してゼロトラスト、ポリシー駆動型保護
 
 ## 概要
 
-**開発中 — オプションの外向きアクセス制御：** 運用者のプロファイルが、各 HTTP ツールを名前付き操作、接続先、認証情報源、実行単位に結び付けます。有効にしない限り既存プロジェクトの動作は変わりません。[概要](outbound-capabilities.md)に制限を、[制御カタログ](/security/README)に実装状況と保存された検証結果の違いを記載しています。
+このページは、3.0 ランタイムが実装している制御を説明します。[セキュリティ制御カタログ](/security/)は各制御をそのコードとテストに対応付け、実装状況と保存された検証エビデンスを区別しています。[封じ込めガイド](/containment-branch-guide)は、どのエントリーポイントが各境界を使用するか、そして各配備が何を用意する必要があるかを列挙しています。ここで説明する制御は、それらのページに列挙された経路にのみ適用されます。
 
-**封じ込めのカバー範囲：** 1.21.0 では、対象となる Docker / gVisor の作用境界、準備済み呼び出しに対する厳密な承認、対象のエントリーポイントにおける保護されたジャーナル、そして独立したワーカー所有権が追加されました。実装済みの経路と配備時の前提については[封じ込めガイド](/containment-branch-guide)を参照してください。以下に述べるアーキテクチャとティア設定は、すべての経路にわたって完全に強制されていることの証拠ではありません。Firecracker のワンショットコマンド、パーサー、MCP stdio、PTY セッション、管理 CLI のワーカーは、バージョン管理されたゲストトランスポートと独立した VMM 所有権を使用します。管理された VM は、ランタイムが発行したツール／推論の権限のみを受け取ります。分離されたブラウザ実行は引き続き利用できません。ゲストとホストの配備要件については [Firecracker セットアップ](/firecracker-setup)を参照してください。Docker のテストは VM 配備を検証するものではありません。
+### 信頼の前提
 
-Symbiontは、規制された高保証環境向けに設計されたセキュリティファーストアーキテクチャを実装しています。セキュリティモデルは、包括的なポリシー実行、マルチティアサンドボックス、暗号学的監査可能性を備えたゼロトラスト原則に基づいて構築されています。
+ランタイムとホストの管理者は信頼されます。以下の制御は、エージェント、モデル出力、ツール、およびそれらが読み取るコンテンツを制約します。ランタイムのバイナリ、その設定、またはホストを変更できる者に対しては保護しません。
 
-### セキュリティ原則
+### 原則
 
-- **ゼロトラスト**: すべてのコンポーネントと通信が検証される
-- **多層防御**: 単一障害点のない複数のセキュリティ層
-- **ポリシー駆動型**: 実行時に適用される宣言的セキュリティポリシー
-- **完全監査可能性**: 暗号学的整合性を持つすべての操作ログ
-- **最小権限**: 操作に必要な最小限の権限
+- **フェイルクローズ:** ポリシー、検証者、承認サーフェス、監査ストアのいずれかが欠けている場合、アクションは許可されるのではなく拒否されます。
+- **最小権限:** サンドボックスはネットワークアクセスもホストマウントもない状態で起動し、各ツールはその呼び出しに付与されたファイルと認証情報のみを受け取ります。
+- **厳密な認可:** ポリシーと承認の決定は、ツール名やその説明ではなく、実際に実行される準備済み呼び出しに結び付けられます。
+- **主張よりエビデンス:** 対象となる実行は、署名されハッシュチェーン化されたジャーナルを書き込み、事後に検証できます。
 
 ---
 
-## マルチティアサンドボックス
+## サンドボックス
 
-ランタイムは、3つの番号付きホスト分離ティア（Tier 1 → Tier 3）、名前で指定する `landlock` バックエンド、そして1つのホスト型実行バックエンド（E2B）を提供します。番号付きのティアは単調増加する分離のはしごを形成します。`landlock` も E2B も、そのはしご上の **対等な存在ではありません**：Landlock はワンショットコマンド、パーサー、管理 CLI の子プロセスのための、デーモン不要でカーネルが強制するバックエンドであり、[Landlock（ネイティブワーカー）](#landlock-daemon-free)で説明します。E2B はサードパーティのインフラ上で実行され、後述で別途説明します。
+コマンド、パーサー、MCP stdio サーバー、管理 CLI ワーカーは、設定で選択されたサンドボックス内で実行されます。DSL の `with sandbox = "..." { }` でエージェントごとに選択するか、`symbiont.toml` の `[sandbox] tier = "..."` でプロジェクトのデフォルトを設定します。ランタイムがリスクを評価してティアを選択することはありません。
 
-```mermaid
-graph TB
-    A[Risk Assessment Engine] --> B{Risk Level}
+| ティア | 設定名 | 境界 | 備考 |
+|------|-------------|----------|-------|
+| 開発ホスト | `none` (`tier0`) | なし | `SYMBIONT_ALLOW_UNISOLATED=1` が必要。本番環境では拒否 |
+| Landlock | `landlock` | ネイティブプロセスに対するカーネルのアクセス制御 | Linux のみ。デーモン不要 |
+| Tier 1 | `docker` (`tier1`) | コンテナ | デフォルト |
+| Tier 2 | `gvisor` (`tier2`) | gVisor ユーザー空間カーネル上のコンテナ | `runsc` が必要 |
+| Tier 3 | `firecracker` (`tier3`) | KVM microVM | カーネルと rootfs イメージが必要 |
+| ホスト型 | `e2b` | このホスト上にはなし | 利用不可。後述 |
 
-    B -->|Low Risk| C[Tier 1: Docker]
-    B -->|Medium Risk| D[Tier 2: gVisor]
-    B -->|High Risk| E[Tier 3: Firecracker]
+オンホストのティアはすべてオープンソースのランタイムに同梱されています。あるホストでどれが実行できるかは、そのオペレーティングシステムに依存します。[プラットフォームのサポート](/getting-started#platform-support)を参照してください。
 
-    A -.->|Opt-in via DSL| H[Hosted: E2B]
-
-    subgraph "Tier 1: Container Isolation"
-        C1[Container Runtime]
-        C2[Resource Limits]
-        C3[Network Isolation]
-        C4[Read-only Filesystem]
-    end
-
-    subgraph "Tier 2: User-space Kernel"
-        D1[System Call Interception]
-        D2[Memory Protection]
-        D3[I/O Virtualization]
-        D4[Enhanced Isolation]
-    end
-
-    subgraph "Tier 3: microVM"
-        E1[KVM Hardware Virtualization]
-        E2[Dedicated Kernel]
-        E3[Read-only Rootfs]
-        E4[Per-execution Lifecycle]
-    end
-
-    subgraph "Hosted: third-party cloud"
-        H1[No on-host isolation]
-        H2[Trust assumption: provider]
-        H3[Quick-start, no setup]
-    end
-
-    C --> C1
-    D --> D1
-    E --> E1
-    H --> H1
-```
-
-> **すべてのホスト分離ティア — landlock、Docker、gVisor、Firecracker — は OSS ランタイムに同梱されています。** 運用者は DSL の `with { sandbox = ... }` ブロックでエージェントごとにティアを選択するか、`symbiont.toml` の `[sandbox] tier = "..."` でプロジェクト全体のデフォルトを設定します。E2B は DSL 経由（`with { sandbox = "e2b" }`）でのみオプトインで利用可能であり、`[sandbox] tier` の値としては意図的に公開していません。ホストで実行できるティアはオペレーティングシステムによって異なります。[プラットフォームのサポート](getting-started.md#platform-support)を参照してください。
->
 > 強力な分離は基盤であり、追加販売の対象ではありません。コミュニティが依存する境界を自ら読み、監査し、再現できるように、各ティアはオープンソースのランタイムに留まります。ゲスト認証はその最も明快な例です。読むことのできないソースに対するフィンガープリントは何も証明しないため、ゲストサービスはまさにセキュリティ制御であるからこそオープンソースになっています。
+
+### 保護されたプロジェクトパス
+
+どのティアも、プロジェクト自身の設定や監査ストレージを露出させるマウントやルートを拒否します。対象は `symbiont.toml`、`toolclad.toml`、`mcp-config.toml`、`scope`、`agents`、`tools`、`policies`、`.symbiont`、`.git` です。このチェックは正規化されたパスに対して双方向に実行されるため、保護されたパスの親をマウントすることも拒否されます。
+
+### 開発ホスト（`none`）
+
+`tier = "none"` は、コマンドを通常のホストプロセスとして実行します。これはプロセスのライフサイクル制御を提供するものであり、封じ込めではありません。`SYMBIONT_ALLOW_UNISOLATED=1` が必要であり、`SYMBIONT_ENV=production` の場合は、この変数が設定されていても常に拒否されます。
 
 <a id="landlock-daemon-free"></a>
 
@@ -82,7 +55,7 @@ graph TB
 
 番号ではなく `landlock` という名前で指定します。このオプションの Linux バックエンドは、ネイティブプロセスと外部で管理される委譲スーパーバイザーを使用します。コンテナイメージもコンテナデーモンも不要です。既定は引き続き Docker です。[サービスのセットアップと移行](/landlock-supervision)を参照してください。
 
-**設定：** エージェントごとに `with { sandbox = "landlock" }` を指定するか、`symbiont.toml` の `[sandbox] tier = "landlock"` を設定します。HTTP 登録エージェントとスケジュール済みエージェントは明示的に選択する必要があり、既定値は Docker/Tier1 のままです。読み取り専用および書き込み可能な上限は、他のバックエンドと共通の `[sandbox.roots]` から取得されます。`[sandbox.landlock]` には `abi_floor`、`require_network`、メモリ、CPU、PID、ライフタイム、出力の各上限と、その `supervisor` 設定が含まれます。既定かつ最小のサポート ABI は 6 になりました。これは古い設定がより低い下限を指定している場合も同様です。設定でより高い下限を指定した場合はそちらが適用されます。ネイティブのリトルエンディアン x86_64 または aarch64 と、動作する seccomp フィルタリングが必要です。
+**設定：** エージェントごとに `with sandbox = "landlock"` を指定するか、`symbiont.toml` の `[sandbox] tier = "landlock"` を設定します。HTTP 登録エージェントとスケジュール済みエージェントは明示的に選択する必要があり、既定値は Docker/Tier1 のままです。読み取り専用および書き込み可能な上限は、他のバックエンドと共通の `[sandbox.roots]` から取得されます。`[sandbox.landlock]` には `abi_floor`、`require_network`、メモリ、CPU、PID、ライフタイム、出力の各上限と、その `supervisor` 設定が含まれます。既定かつ最小のサポート ABI は 6 になりました。これは古い設定がより低い下限を指定している場合も同様です。設定でより高い下限を指定した場合はそちらが適用されます。ネイティブのリトルエンディアン x86_64 または aarch64 と、動作する seccomp フィルタリングが必要です。
 
 **使用例：**
 - エージェントごとにコンテナデーモンを動かすのが現実的でないワークステーションやデスクトップ
@@ -98,7 +71,7 @@ graph TB
 - ルールとシステムコールフィルタは、開かれたファイルシステムオブジェクトに対して親プロセス側で構築されます。準備後にルートを差し替えても、その権限を別の対象へ向け直すことはできません。子プロセスは制限を適用し、raw システムコールを用いて stderr より上のディスクリプタに close-on-exec を設定します。宣言されたルートが存在しない場合は準備が失敗します。任意のシステムパスが存在しない場合は省略され得ます。適用に失敗した場合は起動を中止します
 - 継承された余分なファイル、ソケット、リングのディスクリプタは exec 時にクローズされます。stdin、stdout、stderr は明示的なケイパビリティのままです。SDK の呼び出し元は意図したチャネルのみを渡す必要があります。同梱の MCP 経路はパイプを使用します。これは、運用者が意図して stdio 経由で渡した、または読み取り可能なルートとして与えたケイパビリティを取り消すものではありません
 
-**移行。** ABI 4 または 5 のホストはフェイルクローズするようになりました。`abi_floor` を下げても、弱い境界を復活させることはできません。Unix サービス、データグラムペア、`io_uring`、互換性のための実行ファイルを必要とするワークロードは、適切な監視付きバックエンドを使用してください。監査のディスクリプタには、境界バージョン 3、共有された受付と cgroup による監視、有効な ABI 要件、シグナル／ソケットのスコープ、ソケットポリシー、リングの拒否、継承ディスクリプタのポリシーが含まれます。
+**移行。** ABI 4 または 5 のホストはフェイルクローズするようになりました。`abi_floor` を下げても、弱い境界を復活させることはできません。Unix サービス、データグラムペア、`io_uring`、互換性のための実行ファイルを必要とするワークロードは、適切な監視付きバックエンドを使用してください。監査のディスクリプタには、境界バージョン 5、共有された受付と cgroup による監視、有効な ABI 要件、シグナル／ソケットのスコープ、ソケットポリシー、リングの拒否、継承ディスクリプタのポリシーが含まれます。
 
 **現在のカバー範囲。** HTTP 登録エージェントとスケジュール済みエージェント、MCP stdio、ガバナンス下のワンショットコマンド、Git スナップショット、宣言ファイルのステージング、管理 CLI ワーカーがこのバックエンドを使用します。対話型 PTY は未対応です。未対応の経路で Landlock を選択した場合は、制限なしの実行に切り替わるのではなく失敗します。
 
@@ -108,69 +81,50 @@ graph TB
 
 **受付セマンティクス。** `SecurityTier` は半順序です。Landlock は明示的な Landlock 要件または分離なしの最小要件を満たしますが、ホスト型実行や番号付きの Docker/gVisor/Firecracker のはしごとは比較できません。ネイティブワーカーがコンテナや VM の要件を暗黙に満たすことを防ぎます。
 
-**検証。** `crates/runtime/tests/landlock_sandbox.rs` は、差し替えられた読み取り／書き込みルートと元のオブジェクト経由の正当なアクセス、ソケットとシグナルの制限、継承ディスクリプタ、プライベートなストリーム IPC、明示的な IP アクセス、代替システムコール ABI の拒否を含め、実際に制限された子プロセスを検証します。`scripts/test-landlock-boundary.py --binary /path/to/symbi --report /path/to/report.json` は、ローカルの合成フィクスチャを用いて、同梱の署名付き MCP ディスパッチ、有用な出力、ファイルシステム／TCP／UDP／Unix ソケットおよびシグナルの拒否、必須の監査、未サポートカーネルでの拒否を検証します。保護されたオブザーバーが、メッセージとシグナルの到達有無を独立して確認します。これらの検査は、適応的な脱出への耐性を立証するものではありません。別途 `scripts/test-landlock-supervision.py` が、実際の cgroup ライフサイクルの失敗を検証します。[カーネルの Landlock 仕様](https://docs.kernel.org/userspace-api/landlock.html)を参照してください。
+**検証。** `crates/runtime/tests/landlock_sandbox.rs` は、差し替えられた読み取り／書き込みルートと元のオブジェクト経由の正当なアクセス、ソケットとシグナルの制限、継承ディスクリプタ、プライベートなストリーム IPC、明示的な IP アクセス、代替システムコール ABI の拒否を含め、実際に制限された子プロセスを検証します。`scripts/test-landlock-boundary.py --binary /path/to/symbi
+--report /path/to/report.json` は、ローカルの合成フィクスチャを用いて、同梱の署名付き MCP ディスパッチ、有用な出力、ファイルシステム／TCP／UDP／Unix ソケットおよびシグナルの拒否、必須の監査、未サポートカーネルでの拒否を検証します。保護されたオブザーバーが、メッセージとシグナルの到達有無を独立して確認します。これらの検査は、適応的な脱出への耐性を立証するものではありません。別途 `scripts/test-landlock-supervision.py` が、実際の cgroup ライフサイクルの失敗を検証します。[カーネルの Landlock 仕様](https://docs.kernel.org/userspace-api/landlock.html)を参照してください。
 
-### ティア1：Docker分離
+### Tier 1: Docker
 
-**使用例：**
-- 信頼できる開発タスク
-- 低感度データ処理
-- 内部ツール操作
+`symbiont.toml` の `[sandbox.docker]` で設定します。デフォルト値は次のとおりです。
 
-**セキュリティ機能：**
-```yaml
-docker_security:
-  memory_limit: "512MB"
-  cpu_limit: "0.5"
-  network_mode: "none"
-  read_only_root: true
-  security_opts:
-    - "no-new-privileges:true"
-    - "seccomp:default"
-  capabilities:
-    drop: ["ALL"]
-    add: ["SETUID", "SETGID"]
+```toml
+[sandbox.docker]
+image = "python:3.12-slim"
+memory_limit = "512m"
+cpu_limit = 1.0
+pids_limit = 128
+network_mode = "none"
+user = "65534:65534"
+working_dir = "/workspace"
 ```
 
-**脅威保護：**
-- ホストからのプロセス分離
-- リソース枯渇防止
-- ネットワークアクセス制御
-- ファイルシステム保護
+ランタイムは常に次を適用します。
 
-### ティア2：gVisor分離
+- すべての Linux ケイパビリティを削除して何も追加せず、`no-new-privileges` を設定
+- 非 root の数値ユーザー。root と数値でないユーザーは拒否
+- プロセス数、オープンファイル数、コアダンプ、ファイルサイズの上限
+- プライベートな IPC 名前空間と cgroup 名前空間
+- 各実行後のコンテナ削除
 
-**使用例：**
-- 標準本番ワークロード
-- 機密データ処理
-- 外部ツール統合
+`network_mode` は `none` または `bridge` のみを受け付けます。ホスト名前空間と共有名前空間は拒否され、`bridge` は本番環境では拒否されます。外向きリクエストが必要なエージェントは、代わりにガバナンス下の HTTP ツールを使用します。[外向きアクセス制御（outbound capabilities）](/outbound-capabilities)を参照してください。`extra_flags` は `--label=value` のみを受け付けます。完全な契約については [Docker の封じ込め](/docker-containment)を参照してください。
 
-**セキュリティ機能：**
-- ユーザー空間カーネル実装
-- システムコールフィルタリングと変換
-- メモリ保護境界
-- I/Oリクエスト検証
+### Tier 2: gVisor
 
-**設定：**
-```yaml
-gvisor_security:
-  runtime: "runsc"
-  platform: "ptrace"
-  network: "sandbox"
-  file_access: "exclusive"
-  debug: false
-  strace: false
+gVisor は、Docker ティアを `runsc` OCI ランタイム上で実行し、コンテナのシステムコールをユーザー空間カーネルで傍受します。それに応じてホストカーネルの攻撃対象領域は縮小します。上記の Docker の堅牢化も引き続き適用されます。
+
+```toml
+[sandbox.gvisor]
+runtime_name = "runsc"   # registered Docker runtime name
+runsc_binary = "runsc"   # binary used for the preflight check
+
+[sandbox.gvisor.docker]
+# The same keys as [sandbox.docker]
 ```
-
-**高度な保護：**
-- カーネル脆弱性分離
-- システムコール傍受
-- メモリ破損防止
-- サイドチャネル攻撃緩和
 
 **前提条件：** [`runsc`](https://gvisor.dev/docs/user_guide/install/) をインストールし、`/etc/docker/daemon.json` で Docker ランタイムとして登録します。`symbi doctor` は `runsc` が到達可能かを報告します。
 
-### ティア3：Firecracker microVM
+### Tier 3: Firecracker
 
 **使用例：**
 - 最高レベルの分離が必要なワークロード（信頼されないコード、マルチテナント、規制対象データ）
@@ -180,7 +134,7 @@ gvisor_security:
 **セキュリティ機能：**
 - KVM によるハードウェア仮想化
 - 運用者が提供するカーネル + rootfs を用いた実行ごとの microVM
-- デフォルトで読み取り専用のルートファイルシステム
+- 読み取り専用のルートファイルシステム。書き込み可能な rootfs は拒否されます
 - ホストとカーネル表面を共有しない
 - **ゲスト認証：** ハンドシェイクでプロトコルバージョンとゲストサービスのソースのフィンガープリントを検証し、古いイメージや一致しないイメージはコマンド送信前に拒否されます
 - **独立した VMM 所有権：** 推論ループの外にあるスーパーバイザが VM のライフタイムを所有するため、VM がスーパーバイザより長く存続することはなく、孤立した VM は再利用可能な PID ではなく検証済みのプロセス識別子に対して回収されます
@@ -214,161 +168,59 @@ symbi init --profile assistant --sandbox tier3 \
 
 ### ホスト型実行：E2B
 
-**E2B はホスト型のクラウドサンドボックスバックエンドであり、ホスト分離ティアではありません。** Tier 1 → Tier 3 のはしごの外側に位置し、完全性を保つため本ドキュメントで併記します。
-
-**何をするか：** コードは E2B のインフラ上で HTTPS API 経由で実行され、ランタイム側が同梱しているのは HTTP クライアントのみです。`E2B_API_KEY` を設定し、エージェントごとに `with { sandbox = "e2b" }` で選択します。`symbi init` には `--sandbox e2b` フラグはありません — E2B はオンホストのティアとは異なる信頼モデルを表すため、意図的に DSL 経由でのみオプトインできるようにしています。
-
-**使用例：**
-- Docker、gVisor、Firecracker をインストールせずに行うクイックスタートデモや評価。
-- 運用者がサンドボックスホストを実行できない開発環境（特権モードのない CI、ロックダウンされたラップトップ、ARM 開発マシンなど）。
-
-**してはいけないこと：**
-- オンホスト分離の代替ではありません。コード、プロンプト、ツール出力は E2B のインフラを経由します。プライバシー、データ所在地、コンプライアンス要件のあるワークロードには使用しないでください。
-- セキュリティレビューの観点で Tier 1/2/3 と比較できるものではありません。ランタイムは `E2B → SecurityTier::Hosted` にマップし、これは順序付け上 `Tier1` よりも **下** にソートされます — ホスト分離（`tier >= Tier1`）を要求するポリシーはホスト型実行を拒否します。
-
-**設定：** プロジェクトレベルの設定はありません。環境変数 `E2B_API_KEY` を設定し、エージェントごとに `with { sandbox = "e2b" }` を使用します。
+DSL と設定は `e2b` を受け付けますが、ガバナンス下の実行は "hosted command transport is unavailable" というエラーで拒否します。ホストへのフォールバックはありません。受付順序において、ホスト型実行はホスト分離の要件も Landlock の要件も満たしません（`SecurityTier::satisfies`）。
 
 ---
 
-## ポリシーエンジン
+## ポリシーの強制
 
-### ポリシーアーキテクチャ
+推論ループが提案するすべてのアクションは、実行前にポリシーゲートを通過します。効果を生じさせるには、インライン DSL ポリシー、Cedar ポリシー、および必要な人間の承認のすべてが許可しなければなりません。
 
-ポリシーエンジンは、実行時適用による宣言的セキュリティ制御を提供します：
+### フェイルクローズのデフォルト
 
-```mermaid
-graph TB
-    A[Policy Definition] --> B[Policy Parser]
-    B --> C[Policy Store]
-    C --> D[Policy Engine]
-    D --> E[Enforcement Points]
+推論ループはデフォルトで**フェイルクローズ**です。ポリシーバックエンドが設定されていない場合、`DefaultPolicyGate::new()` はすべての `ToolCall` および `Delegate` アクションを、理由 `"No policy gate configured (DefaultPolicyGate::new is
+fail-closed; wire OpaPolicyGateBridge or pass --insecure-allow-all)"` を付けて拒否します。`Respond` アクションは引き続き許可されるため、エージェントはテキストで応答できます。
 
-    E --> F[Agent Creation]
-    E --> G[Resource Access]
-    E --> H[Message Routing]
-    E --> I[Tool Invocation]
-    E --> J[Data Operations]
-    E --> CPG[Inter-Agent Policy]
+ローカル開発に限り、許可モードですべてのアクションを許可できます。
 
-    K[Audit Logger] --> L[Policy Violations]
-    E --> K
+- `symbi up --insecure-allow-all`、または
+- `symbi up` と `symbi run` に対する `SYMBI_INSECURE_ALLOW_ALL=1`。
+
+このモードでは、ランタイムは起動時に警告バナーを表示し、評価されたすべてのアクションをログに記録します。[ガバナンス下の改善](/governed-improvements)の実行はこのモードを拒否します。
+
+<a id="cedar-policy-engine"></a>
+
+### Cedar ポリシー
+
+[Cedar](https://www.cedarpolicy.com/) はデフォルトのポリシーバックエンドであり、公開されているすべてのバイナリに含まれています。`symbi up` と `symbi run` は起動時に `policies/*.cedar` を、デフォルト拒否の `CedarPolicyGate` に読み込みます。ポリシーファイルが存在しない場合は、上記のフェイルクローズのデフォルトにフォールバックします。
+
+リクエストは次の名前を使用します。
+
+| 要素 | 形式 |
+|---------|------|
+| プリンシパル | `Agent::"<agent-id>"`（エージェントの UUID） |
+| テキスト応答 | `Action::"respond"` |
+| ツール呼び出し | `Action::"tool_call::<tool-name>"` |
+| 委譲 | `Action::"delegate::<target-agent>"` |
+
+例えば、すべてのエージェントが `billing` に委譲するのを禁止するには次のようにします。
+
+```cedar
+forbid(
+    principal,
+    action == Action::"delegate::billing",
+    resource
+);
 ```
 
-### ポリシータイプ
+エージェントを実行せずに決定をテストするには `symbi policy evaluate` を使用します。これはツール呼び出しイベントを読み取り、指定したポリシーディレクトリに対する許可または拒否を報告します。ライブラリ利用者は `--no-default-features` で `symbi-runtime` から Cedar を除外できます。`symbi` バイナリには常に含まれます。
 
-#### アクセス制御ポリシー
-
-どの条件下で誰がどのリソースにアクセスできるかを定義します：
-
-```rust
-policy secure_data_access {
-    allow: read(sensitive_data) if (
-        user.clearance >= "secret" &&
-        user.need_to_know.contains(data.classification) &&
-        session.mfa_verified == true
-    )
-
-    deny: export(data) if data.contains_pii == true
-
-    require: [
-        user.background_check.current,
-        session.secure_connection,
-        audit_trail = "detailed"
-    ]
-}
-```
-
-#### データフローポリシー
-
-システム内でのデータの移動方法を制御します：
-
-```rust
-policy data_flow_control {
-    allow: transform(data) if (
-        source.classification <= target.classification &&
-        user.transform_permissions.contains(operation.type)
-    )
-
-    deny: aggregate(datasets) if (
-        any(datasets, |d| d.privacy_level > operation.privacy_budget)
-    )
-
-    require: differential_privacy for statistical_operations
-}
-```
-
-#### リソース使用ポリシー
-
-計算リソース割り当てを管理します：
-
-```rust
-policy resource_governance {
-    allow: allocate(resources) if (
-        user.resource_quota.remaining >= resources.total &&
-        operation.priority <= user.max_priority
-    )
-
-    deny: long_running_operations if system.maintenance_mode
-
-    require: supervisor_approval for high_memory_operations
-}
-```
-
-### ポリシー評価エンジン
-
-```rust
-pub trait PolicyEngine {
-    async fn evaluate_policy(
-        &self,
-        context: PolicyContext,
-        action: Action
-    ) -> PolicyDecision;
-
-    async fn register_policy(&self, policy: Policy) -> Result<PolicyId>;
-    async fn update_policy(&self, policy_id: PolicyId, policy: Policy) -> Result<()>;
-}
-
-pub enum PolicyDecision {
-    Allow,
-    Deny { reason: String },
-    AllowWithConditions { conditions: Vec<PolicyCondition> },
-    RequireApproval { approver: String },
-}
-```
-
-### パフォーマンス最適化
-
-**ポリシーキャッシュ：**
-- パフォーマンスのためのコンパイル済みポリシー評価
-- 頻繁な決定のためのLRUキャッシュ
-- 一括操作のためのバッチ評価
-- サブミリ秒評価時間
-
-**増分更新：**
-- 再起動なしのリアルタイムポリシー更新
-- バージョン管理されたポリシーデプロイメント
-- ポリシーエラーのロールバック機能
-
-### Cedarポリシーエンジン（`cedar` feature）
-
-Symbiontは正式認可のために[Cedarポリシー言語](https://www.cedarpolicy.com/)を統合しています。Cedarは、推論ループのポリシーゲートで評価される、きめ細かで監査可能なアクセス制御ポリシーを可能にします。
-
-**v1.14.x 以降デフォルトで有効：** Cedar は `symbi-runtime` のデフォルトフィーチャーセットに含まれており、公開されているすべてのバイナリ（crates.io、Docker、GitHub Release tarball）に同梱されています。`symbi up` および `symbi run` は起動時に `policies/*.cedar` ファイルから `CedarPolicyGate` を自動配線します。少なくとも 1 つのポリシーファイルが存在する場合、ゲートは `deny_by_default()` で構築され、各 `.cedar` ファイルが名前付きポリシーとしてロードされます。ポリシーファイルが存在しない場合、ランタイムはフェイルクローズドな `DefaultPolicyGate::new()` にフォールバックします（これはすべての `ToolCall` および `Delegate` アクションを拒否します）。Cedar を完全に無効化するには — `OpaPolicyGateBridge` やカスタム `ReasoningPolicyGate` をピン留めするビルドのために — `cargo build --no-default-features --features "keychain,vector-lancedb"` でビルドします。
-
-```bash
-cargo build --features cedar
-```
-
-**主要な機能：**
-- **正式検証**: Cedarポリシーは正確性について静的に分析可能
-- **きめ細かな認可**: 階層的権限を持つエンティティベースのアクセス制御
-- **推論ループ統合**: `CedarPolicyGate` は `ReasoningPolicyGate` トレイトを実装し、実行前にCedarポリシーに対して各提案アクションを評価
-- **監査証跡**: すべてのCedarポリシー決定が完全なコンテキストとともにログに記録
+SDK 利用者は `CedarPolicyGate` を直接配線できます。
 
 ```rust
 use symbi_runtime::reasoning::cedar_gate::CedarPolicyGate;
 
-// デフォルト拒否のスタンスでCedarポリシーゲートを作成
+// Create a Cedar policy gate with deny-by-default stance
 let cedar_gate = CedarPolicyGate::deny_by_default();
 let agent_id = symbi_runtime::types::AgentId::new();
 let (journal, audit) = symbi_runtime::reasoning::run_audit::open_run_journal(
@@ -383,266 +235,107 @@ let runner = ReasoningLoopRunner::builder()
     .build();
 ```
 
-### 推論ループポリシーゲートのデフォルト（v1.13.0 監査後）
+### サーフェスごとのポリシースコープ
 
-`symbi up` および `symbi run` の推論ループはデフォルトで**フェイルクローズ**です。`DefaultPolicyGate::new()` はすべての `ToolCall` および `Delegate` アクションに対して `LoopDecision::Deny` を返し、その理由は `"No policy gate configured (DefaultPolicyGate::new is fail-closed; wire OpaPolicyGateBridge or pass --insecure-allow-all)"` です。`Respond` アクションは引き続き許可されるため、エージェントはテキスト出力を生成できます。
+エントリーポイントは脅威モデルを共有しません。`symbi run` と HTTP 入力サーバーは実際のツール呼び出しをディスパッチし、`symbi shell` は独自のファイル編集ツールを持ち、`symbi up` のチャットコーディネーターはツールをまったく実行しません。そのため、ポリシーは階層化されています。
 
-この変更により、本番バイナリが以前は `DefaultPolicyGate::permissive()` をハードコードしてすべてのアクションを暗黙的に許可していたギャップが塞がれます — 監査の経緯は `SECURITY_AUDIT.md` C2 を参照してください。
+- `policies/*.cedar`：**共有**。すべてのサーフェスのゲートが読み込みます。
+- `policies/<surface>/*.cedar`：名前の付いたサーフェス**のみ**が読み込みます。
 
-オペレーターには 2 つの選択肢があります：
+サーフェス名は `run`、`coordinator`、`http-input`、`managed-cli`、`eval`、`shell`、`scheduler`、`mcp-server` です。`symbi up` はサーフェスごとに 1 つのゲートを構築するため、無人の Webhook エージェント向けの許可がオペレーターのチャット経路に届くことはありません。これらは 1 つのエスカレーションキューを共有するため、保留されたアクションは同じ承認者に届きます。
 
-1. **実際のポリシーバックエンドを配線する**（推奨）: `CedarPolicyGate`、`OpaPolicyGateBridge`、または `ReasoningPolicyGate` トレイトの独自実装を構築し、ランナーに渡します。
-2. **ローカル開発向けに許可モードをオプトインする**: `symbi up` / `symbi run` に `--insecure-allow-all` を渡すか、`SYMBI_INSECURE_ALLOW_ALL=1` を設定します。このモードでランタイムが起動するたびに複数行の stderr バナーが表示され、評価される各アクションで `tracing::warn!` が発火します。
+フラットなディレクトリはあらゆる場所に適用するルールのために残し、ツール固有のものは対応するサーフェスの下に配置してください。Mode B が読み込むのは `policies/managed-cli/` であり、`policies/run/` ではありません。誤ったディレクトリに置かれたポリシーはどこからも読み込まれず、ポリシーがない場合と同じように見えます。ゲートがフェイルクローズにフォールバックした場合、ログは検索した両方のディレクトリを示します。
 
-レガシーの `permissive()` コンストラクタは `permissive_for_dev_only()` に名前変更され、本番コードパスでの偶発的な使用を抑制するために `#[doc(hidden)]` がマークされました。
+### インライン効果ポリシー
 
-#### サーフェスごとのポリシースコープ（v1.19.0 以降）
+エージェント定義は、Cedar とは独立して効果を制限する `policy` ブロックを持つことができます。ランタイムは固定されたサブセットを強制します。すなわち、セレクターがリテラル文字列、文字列配列、または真偽値である `allow` と `deny` のルールです。`require:` や `audit:` を含むサポート対象外のルールは、プロバイダー呼び出しの前に呼び出しを失敗させます。
 
-以前はすべてのエントリポイントが同じフラットな `policies/*.cedar` を読み込んでいたため、あるエントリポイント向けに書かれた `permit` がすべてに暗黙的に適用されていました。しかしエントリポイントの脅威モデルは同一ではありません。`symbi run` と HTTP 入力サーバーは実際のツール呼び出しをディスパッチし、`symbi shell` は独自のファイル編集ツールセットを公開し、`symbi up` のチャットコーディネーターはツールをまったく実行しません。
-
-ポリシーは階層化されるようになりました。
-
-- `policies/*.cedar` — **共有**。すべてのサーフェスのゲートが読み込みます。
-- `policies/<surface>/*.cedar` — 名前の付いた**そのサーフェスのみ**が読み込みます。
-
-サーフェス名は `run`、`coordinator`、`http-input`、`managed-cli`、`eval`、`shell` です。`symbi up` は共有ゲート 1 つではなく、サーフェスごとに 1 つのゲート（`coordinator` と `http-input`）を構築します。これにより、無人の Webhook エージェント向けの許可がオペレーターのチャット経路に届くことはなく、その逆もありません。両者はエスカレーションキューを引き続き共有するため、保留されたアクションは同じ承認者に届きます。
-
-フラットなファイルは引き続きグローバルであるため、既存のデプロイはサブディレクトリを作成するまで動作が変わりません。フラットなディレクトリは本当にあらゆる場所に適用すべきルールのために残し、ツール固有のものは対応するサーフェスの下に配置してください。なお Mode B が読み込むのは `policies/managed-cli/` であり、`policies/run/` ではありません。管理対象サブプロセスの起動はプロセス内の推論ループとは影響範囲が異なり、誤ったディレクトリに置かれたポリシーはどこからも読み込まれないにもかかわらず、ポリシーをまったく書いていない場合と同じように見えます。
-
-ゲートがフェイルクローズにフォールバックした場合、ログは検索した両方のディレクトリを示します。
-
-#### OPA バックエンドのトランスポート強化
-
-`SYMBIONT_OPA_URL` を指定して `OpaPolicyGateBridge` を使用する場合、クライアントは**非ループバックホストへの平文 HTTP を拒否し**、フェイルクローズ（拒否）します — そうしなければ、経路上の攻撃者が `allow` 判定を偽装できる可能性があります。平文が許可されるのは、ループバック（ローカルの OPA サイドカー）の場合、または `SYMBIONT_OPA_ALLOW_INSECURE=1` が設定されている場合（ローカルテスト専用）のみです。各認可クエリで bearer トークンを送信するには `SYMBIONT_OPA_AUTH_TOKEN` を設定します。リモートの OPA エンドポイントには `https://` を使用してください。
-
-### エージェント間通信ポリシー
-
-`CommunicationPolicyGate` はすべてのエージェント間通信に対する認可ルールを実行します。`ask`、`delegate`、`send_to`、`parallel`、`race` を通じたすべての呼び出しは、実行前にポリシールールに対して評価されます。
-
-**ルール構造：**
-- **条件**: `SenderIs(agent)`、`RecipientIs(agent)`、`Always`、複合 `All`/`Any`
-- **効果**: `Allow` または `Deny { reason }`
-- **優先度**: ルールは優先度の高い順に評価され、最初にマッチしたものが適用
-- **デフォルト**: Allow（後方互換性 -- 既存のプロジェクトはそのまま動作）
-
-**ポリシー拒否はハードフェイル** -- 呼び出し元のエージェントはORGAループを通じてエラーを受け取り、それについて推論できます。すべてのエージェント間メッセージはEd25519で暗号署名され、AES-256-GCMで暗号化されます。
-
-ワーカーエージェントが他のエージェントに委任することを禁止するポリシーの例：
-```cedar
-forbid(
-    principal == Agent::"worker",
-    action == Action::"delegate",
-    resource
-);
+```symbi
+policy shared {
+    deny: ["shell", "delegate::untrusted"]
+}
 ```
+
+サポートされるルールと、それらを強制するエントリーポイントについては、[インライン効果ポリシー](/inline-policies)を参照してください。
+
+### OPA バックエンドのトランスポート
+
+`SYMBIONT_OPA_URL` を指定して `OpaPolicyGateBridge` を使用する場合、クライアントは**非ループバックホストへの平文 HTTP を拒否し**、フェイルクローズ（拒否）します。そうしなければ、経路上の攻撃者が `allow` 判定を偽装できる可能性があるためです。平文が許可されるのは、ループバック（ローカルの OPA サイドカー）の場合、または `SYMBIONT_OPA_ALLOW_INSECURE=1` が設定されている場合（ローカルテスト専用）のみです。各認可クエリで bearer トークンを送信するには `SYMBIONT_OPA_AUTH_TOKEN` を設定します。リモートの OPA エンドポイントには `https://` を使用してください。
+
+### エージェント間通信
+
+`CommunicationPolicyGate` は、すべての `ask`、`delegate`、`send_to`、`parallel`、`race` 呼び出しを実行前に評価します。
+
+- **条件：** `SenderIs(agent)`、`RecipientIs(agent)`、`Always`、および複合条件の `All`/`Any`
+- **効果：** `Allow` または `Deny { reason }`
+- **優先度：** ルールは優先度の高い順に評価され、最初に一致したものが適用されます
+- **デフォルト：** 拒否。許可するゲートをオプトインするのは開発用 REPL サーバーのみです。
+
+拒否は、呼び出し元のエージェントがそれを踏まえて推論できるエラーとして返されます。
+
+ローカルバス上のメッセージは、バスインスタンスごとに 1 つの鍵を使って Ed25519 で署名されます。メッセージは**暗号化されません**。ペイロードはプロセス内を平文で移動します。リモートバスのメッセージは、送信元エージェントを識別するために AgentPin JWT を伴います。
 
 ---
 
-## 暗号学的セキュリティ
+## 人間による承認
 
-### デジタル署名
+一部の呼び出しは、人がまさにその呼び出しを承認するまで実行してはなりません。呼び出しに承認が必要となるのは、その ToolClad マニフェストが人間の承認を要求する場合、またはそのツール名が `SYMBIONT_REQUIRE_APPROVAL_TOOLS`（カンマ区切り。`symbi up` が読み取ります）に列挙されている場合です。
 
-すべてのセキュリティ関連操作は暗号学的に署名されます：
+1. ゲートは、1 つの期限を付けて呼び出しを共有エスカレーションキューに保留します。
+2. 承認サーフェスは完全なリクエストを表示します。期限切れのリクエストは承認できず、いかなる効果も許可しません。
+3. 承認により、準備済み呼び出し、プリンシパル、セッション、信頼されたコンテキストに結び付いた、厳密で一回限りのレシートが発行されます。ディスパッチの前には、引き続きポリシー評価、レシートの検査、および効果の前に必須の監査記録が実行されます。
 
-**署名アルゴリズム：** Ed25519（RFC 8032）
-- **キーサイズ：** 256ビット秘密鍵、256ビット公開鍵
-- **署名サイズ：** 512ビット（64バイト）
-- **パフォーマンス：** 70,000+ 署名/秒、25,000+ 検証/秒
+承認サーフェスは次のとおりです。
 
-```rust
-pub struct MessageSignature {
-    pub signature: Vec<u8>,
-    pub algorithm: SignatureAlgorithm,
-    pub public_key: Vec<u8>,
-}
+- `symbi run --approval-terminal [--approval-timeout SECONDS]`。回答は制御端末から読み取り、パイプやワーカーの stdin からは決して読み取りません
+- `symbi-shell` の Gate パネル（Ctrl+G）
+- ランタイムの認証付き承認 API
 
-impl AuditEvent {
-    pub fn sign(&mut self, private_key: &PrivateKey) -> Result<()> {
-        let message = self.serialize_for_signing()?;
-        self.signature = private_key.sign(&message);
-        Ok(())
-    }
+これらがいずれもない場合、承認が必要な呼び出しはフェイルクローズします。監査記録は承認者をローカルのランタイム運用者の OS アカウントとして記録します。個人を検証するものではありません。[承認ライフサイクル](/approval-lifecycle)と[準備済み呼び出し](/prepared-calls)を参照してください。
 
-    pub fn verify(&self, public_key: &PublicKey) -> bool {
-        let message = self.serialize_for_signing().unwrap();
-        public_key.verify(&message, &self.signature)
-    }
-}
-```
-
-### キー管理
-
-**キー保存：**
-- ハードウェアセキュリティモジュール（HSM）統合
-- キー保護のためのセキュアエンクレーブサポート
-- 設定可能な間隔でのキーローテーション
-- 分散キーバックアップと復旧
-
-**キー階層：**
-- システム操作のためのルート署名キー
-- 操作署名のためのエージェント別キー
-- セッション暗号化のための一時キー
-- ツール検証のための外部キー
-
-> **計画中の機能** — 以下の `KeyManager` APIはセキュリティロードマップの一部であり、現在のリリースではまだ利用できません。現在の実装は `crypto.rs` の `KeyUtils` を通じてキーユーティリティを提供しています。
-
-```rust
-pub struct KeyManager {
-    hsm: HardwareSecurityModule,
-    key_store: SecureKeyStore,
-    rotation_policy: KeyRotationPolicy,
-}
-
-impl KeyManager {
-    pub async fn generate_agent_keys(&self, agent_id: AgentId) -> Result<KeyPair>;
-    pub async fn rotate_keys(&self, key_id: KeyId) -> Result<KeyPair>;
-    pub async fn revoke_key(&self, key_id: KeyId) -> Result<()>;
-}
-```
-
-### 暗号化標準
-
-**対称暗号化：** AES-256-GCM
-- 認証付き暗号化を持つ256ビットキー
-- 各暗号化操作のユニークナンス
-- コンテキストバインディングのための関連データ
-
-**非対称暗号化：** X25519 + ChaCha20-Poly1305
-- 楕円曲線キー交換
-- 認証付き暗号化を持つストリーム暗号
-- 完全前方秘匿性
-
-**メッセージ暗号化：**
-```rust
-pub fn encrypt_message(
-    plaintext: &[u8],
-    recipient_public_key: &PublicKey,
-    sender_private_key: &PrivateKey
-) -> Result<EncryptedMessage> {
-    let shared_secret = sender_private_key.diffie_hellman(recipient_public_key);
-    let nonce = generate_random_nonce();
-    let ciphertext = ChaCha20Poly1305::new(&shared_secret)
-        .encrypt(&nonce, plaintext)?;
-
-    Ok(EncryptedMessage {
-        nonce,
-        ciphertext,
-        sender_public_key: sender_private_key.public_key(),
-    })
-}
-```
+別個の `symbi-approval-relay` クレートは、ターミナルのプロンプトと Slack を競合させ、先に回答した方を受け付けるスタンドアロンのライブラリです。引数を秘匿化し、平文のログを保持します。ランタイムはこれを使用せず、第 2 チャネルによる確認も追加しません。
 
 ---
 
-## 監査とコンプライアンス
+## 監査
 
-### 暗号学的監査証跡
+### 保護された実行ジャーナル
 
-署名とハッシュチェーンによる記録を保持するサブシステムは 2 つあります。クリティック監査チェーン（`crates/runtime/src/reasoning/critic_audit.rs`、`verify_chain` / `verify_chain_anchored` で検証）と、セッショントランスクリプト（`crates/runtime/src/session/transcript.rs`）です。以下の構造はこれらのチェーンを示したものです。
+通常および管理下の `symbi run`、HTTP 推論リクエスト、スケジュールされた ORGA 実行、MCP の `invoke_agent` 経路、コーディネーターのチャット、チャットプラットフォームへの応答は、`.symbiont/governed/` 配下に保護されたジャーナルを書き込みます。各レコードは Ed25519 で署名され、永続的に追記されてハッシュチェーン化され、呼び出しに結び付いたレコードはその実行 ID を持ちます。CLI は推論の前に実行 ID、ジャーナルのパス、公開鍵を表示します。ジャーナルを開けない場合や必須のレコードを書き込めない場合、実行はそれ以上の効果を生じる前に停止します。
 
-本ブランチではさらに、通常／管理 CLI、HTTP、スケジュールされた ORGA、既定の DSL の `reason()` / `tool_call()` 実行に対して、保護された実行ジャーナルを必須としました。これらは非公開で、永続的に追記され、Ed25519 で署名され、ハッシュチェーンで連結されます。呼び出しに紐づくレコードには実行 ID が含まれます。実際の形式、鍵の保管、検証、不完全な終了結果については[実行監査](/run-audit)を参照してください。
+保管しておいた公開鍵と実行 ID を使って、後から実行を検証します。
 
-これはまだシステム全体の監査ログには達していません。基盤となる `JournalWriter` インターフェースは、他の経路でのバッファリングされたインメモリライターや、SDK からの明示的な注入を引き続き許容します。委譲された内部ジャーナルのすべてが運用者に提示されるわけではありません。直接の LLM 呼び出し／コンポジションや、その他のシェルの推論経路は引き続き移行が必要です。以下に示すイベント構造はクリティック／トランスクリプトのチェーンを例示するものであり、保護された実行ジャーナルのワイヤフォーマットではありません。
-
-これらのチェーンにおけるイベントは次のような形です：
-
-```rust
-pub struct AuditEvent {
-    pub event_id: Uuid,
-    pub timestamp: SystemTime,
-    pub agent_id: AgentId,
-    pub event_type: AuditEventType,
-    pub details: serde_json::Value,
-    pub signature: Ed25519Signature,
-    pub previous_hash: Hash,
-    pub event_hash: Hash,
-}
+```bash
+symbi audit inspect .symbiont/governed/<journal> --public-key <HEX> --run-id <UUID>
 ```
 
-**監査イベントタイプ：**
-- エージェントライフサイクルイベント（作成、終了）
-- ポリシー評価決定
-- リソース割り当てと使用
-- メッセージ送信とルーティング
-- 外部ツール呼び出し
-- セキュリティ違反とアラート
+このコマンドは、作業を再実行することなく、不完全または不明な結果を報告します。保護されたジャーナルは現在 Unix を必要とします。形式、鍵の保管、カバー範囲の制限については[実行監査](/run-audit)を参照してください。
 
-### ハッシュチェーン
+SDK の `ReasoningLoopRunner::builder()` は明示的なジャーナルを必要とします。`BufferedJournal` はテストと表示専用であり、永続性を提供しません。
 
-イベントは不変チェーンでリンクされます：
+### その他の署名付きレコード
 
-```rust
-impl AuditChain {
-    pub fn append_event(&mut self, mut event: AuditEvent) -> Result<()> {
-        event.previous_hash = self.last_hash;
-        event.event_hash = self.calculate_event_hash(&event);
-        event.sign(&self.signing_key)?;
-
-        self.events.push(event.clone());
-        self.last_hash = event.event_hash;
-
-        self.verify_chain_integrity()?;
-        Ok(())
-    }
-
-    pub fn verify_integrity(&self) -> Result<bool> {
-        for (i, event) in self.events.iter().enumerate() {
-            // Verify signature
-            if !event.verify(&self.public_key) {
-                return Ok(false);
-            }
-
-            // Verify hash chain
-            if i > 0 && event.previous_hash != self.events[i-1].event_hash {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-}
-```
+- 批評者（critic）監査チェーン（`reasoning/critic_audit.rs`）は、署名されハッシュチェーン化されたライブラリ型ですが、同梱のエントリーポイントは使用していません。
+- セッショントランスクリプトは署名されハッシュチェーン化されますが、デフォルトで無効の `session` フィーチャーが必要です。
 
 ---
 
-## 人間承認リレー（`symbi-approval-relay`）
+## ランタイム API の認証
 
-ポリシー決定が `require: approval` を返した場合、アクションは人間のレビュアーが承認または拒否するまでブロックされます。`symbi-approval-relay` は、そうしたリクエストを人間に届け、その決定を返送するクレートであり、両方のホップを監査可能な状態に保ちます。
-
-### デュアルチャネル設計
-
-リレーは設計上**デュアルチャネル**です。すべての承認は2つの独立したパスを経由して往復し、ランタイムがアクションをアンブロックするには両方が一致する必要があります。
-
-- **プライマリチャネル** -- レビュアー向けのインタラクティブな窓口（チャットアダプタ、Web UI、CLIプロンプト）。レビュアーがここでリクエストを読み、判断します。
-- **アテステーションチャネル** -- 独立した検証パス（例：署名付きコールバック、第二オペレーター、帯域外確認）。ランタイムはプライマリチャネルの承認だけではアンブロックしません。
-
-この構造は、単一チャネル侵害のケースを無効化します。プライマリチャネルを掌握した攻撃者も、アテステーションチャネルはその信頼を共有しないため、承認を付与することはできません。
-
-### リレーが運ぶもの
-
-進行中の各承認リクエストは以下を保持します：
-- エージェントのアイデンティティ（AgentPinアンカー）とリクエストを引き起こしたポリシー決定
-- 完全なアクションコンテキスト -- ツール呼び出し、リソース、引数 -- をハッシュ化し、レビュアーがすり替えられたアクションではなく*この*アクションを承認したことを確認できるようにする
-- 自動拒否となるデッドライン
-- 2つのチャネルの決定を単一のアクションに結び付けるための相関ID
-
-承認と拒否は、他のすべてのランタイム決定と同じ暗号学的に改ざん検出可能な監査チェーンに記録されます。人間が「はい」と言うことはログ内の決定であり、ログの迂回ではありません。
-
-### 利用場所
-
-- `RequireApproval { approver: "..." }` 判定を発行するCedarポリシー
-- ToolClad `approval` フックでゲートされる破壊的または高権限のツール呼び出し
-- `one_shot = true` と承認ポリシーを組み合わせて設定されたスケジュールジョブ
-- `require: <role>_approval` を指定するあらゆるDSLの `policy` ブロック
-
-リレーが設定されていない場合、承認ゲートされたアクションはフェイルクローズします -- 黙って許可されるのではなく拒否されます。
+`symbi up --api-keys-file PATH` は、キーストアを使って `/api/v1/*` を保護します。キーは `symbi api-key create KEY_ID --file PATH` で作成します。このコマンドはキーを一度だけ表示し、ファイル（モード `0600` で保持される JSON ストア）にはその Argon2 ハッシュのみが書き込まれます。レガシーの単一の `SYMBIONT_API_TOKEN` も引き続き動作しますが、非推奨であり、警告をログに記録します。
 
 ---
 
-## SchemaPinによるツールセキュリティ
+## ツールのセキュリティ
 
-### ツール検証プロセス
+Symbiont はツールのセキュリティのために、相補的な 2 つのレイヤーを提供します。
 
-外部ツールは暗号署名を使用して検証されます：
+- **SchemaPin**：MCP ツールスキーマの暗号学的検証（同一性と完全性）
+- **[ToolClad](/toolclad)**：引数の検証、スコープの強制、インジェクション防止、Cedar ポリシー生成を備えた宣言的なツール契約
+
+ToolClad はツールが*どのように*実行されるか（入力検証、スコープの境界、エビデンスの取得）を統制します。SchemaPin はツールの同一性を信頼する*かどうか*（署名検証、鍵のピン留め）を統制します。
+
+### SchemaPin の検証
 
 ```mermaid
 sequenceDiagram
@@ -660,107 +353,37 @@ sequenceDiagram
     Runtime-->>Agent: Allow/Deny Tool Use
 ```
 
-> SchemaPinの検証は純粋に暗号学的なものです — 署名の検証とキーピニング（TOFU）のみを行います。ツールの動作に対するAIや人間によるレビューは行いません。それは別の計画中の機能であり、下記の「AI駆動ツールレビュー」セクションで説明されています。
+MCP スキーマ検証は、SDK の `call_tool` を含め、**デフォルトで強制されます**（`enforce_mcp_verification = true`）。鍵の欠如や未署名のスキーマは呼び出しをブロックします。サーバーエントリーは `public_key_pem` で鍵をプロビジョニングできます。指定がない場合、鍵は初回使用時にローカルの鍵ストアにピン留めされます（TOFU）。ローカル開発では `ToolCladExecutor::with_mcp_verification(false)` でオプトアウトできます。本番環境はこのオプトアウトを拒否します。[MCP ツール](/mcp-tools#verification-and-local-development)を参照してください。
 
-### 初回使用時信頼（TOFU）
+検証は純粋に暗号学的なものです。ツールが何をするかをレビューするものではありません。
 
-**キーピニングプロセス：**
-1. ツールプロバイダーとの初回接触
-2. 外部チャネルを通じてプロバイダーの公開鍵を検証
-3. ローカル信頼ストアに公開鍵をピン留め
-4. 将来のすべての検証にピン留めされたキーを使用
+これとは別に、`symbi schemapin pin` と `symbi schemapin verify` は、セッション開始フックでの利用向けに、`.mcp.json` 内の各 MCP サーバーエントリーのハッシュをピン留めし、検査します。
 
-> **計画中の機能** — 以下の `TOFUKeyStore` APIはセキュリティロードマップの一部であり、現在のリリースではまだ利用できません。
+### ガバナンス下の Blob ブローカー
 
-```rust
-pub struct TOFUKeyStore {
-    pinned_keys: HashMap<ProviderId, PinnedKey>,
-    trust_policies: Vec<TrustPolicy>,
-}
+[Blob](/mcp-tools#blob-task-handoffs) 統合は、ローカルデーモンへのランタイム所有の接続を通じて、Blob の 5 つのストレージツールのみを公開します。ランタイムは Cedar 認可の前にエンドポイントとスコープ付きトークンを固定し、Blob の SchemaPin 署名を検証します。この検証は無効化できません。デーモンの認証情報、ロッカーのマウント、ホストプロセスがサンドボックスワーカーに到達することはありません。保存されたコンテンツは引き続き信頼されない入力として扱われます。
 
-impl TOFUKeyStore {
-    pub async fn pin_key(&mut self, provider: ProviderId, key: PublicKey) -> Result<()> {
-        if self.pinned_keys.contains_key(&provider) {
-            return Err("Key already pinned for provider");
-        }
+### 外向き HTTP
 
-        self.pinned_keys.insert(provider, PinnedKey {
-            public_key: key,
-            pinned_at: SystemTime::now(),
-            trust_level: TrustLevel::Unverified,
-        });
-
-        Ok(())
-    }
-
-    pub fn verify_tool(&self, tool: &MCPTool) -> VerificationResult {
-        if let Some(pinned_key) = self.pinned_keys.get(&tool.provider_id) {
-            if pinned_key.public_key.verify(&tool.schema_hash, &tool.signature) {
-                VerificationResult::Trusted
-            } else {
-                VerificationResult::SignatureInvalid
-            }
-        } else {
-            VerificationResult::UnknownProvider
-        }
-    }
-}
-```
-
-### AI駆動ツールレビュー
-
-ツール承認前の自動セキュリティ分析：
-
-**分析コンポーネント：**
-- **脆弱性検出**: 既知の脆弱性シグネチャに対するパターンマッチング
-- **悪意のあるコード検出**: MLベースの悪意のある動作識別
-- **リソース使用分析**: 計算リソース要件の評価
-- **プライバシー影響評価**: データ処理とプライバシーへの影響
-
-> **計画中の機能** — 以下の `SecurityAnalyzer` APIはセキュリティロードマップの一部であり、現在のリリースではまだ利用できません。
-
-```rust
-pub struct SecurityAnalyzer {
-    vulnerability_patterns: VulnerabilityDatabase,
-    ml_detector: MaliciousCodeDetector,
-    resource_analyzer: ResourceAnalyzer,
-    privacy_assessor: PrivacyAssessor,
-}
-
-impl SecurityAnalyzer {
-    pub async fn analyze_tool(&self, tool: &MCPTool) -> SecurityAnalysis {
-        let mut findings = Vec::new();
-
-        // Vulnerability pattern matching
-        findings.extend(self.vulnerability_patterns.scan(&tool.schema));
-
-        // ML-based detection
-        let ml_result = self.ml_detector.analyze(&tool.schema).await?;
-        findings.extend(ml_result.findings);
-
-        // Resource usage analysis
-        let resource_risk = self.resource_analyzer.assess(&tool.schema);
-
-        // Privacy impact assessment
-        let privacy_impact = self.privacy_assessor.evaluate(&tool.schema);
-
-        SecurityAnalysis {
-            tool_id: tool.id.clone(),
-            risk_score: calculate_risk_score(&findings),
-            findings,
-            resource_requirements: resource_risk,
-            privacy_impact,
-            recommendation: self.generate_recommendation(&findings),
-        }
-    }
-}
-```
+ガバナンス下の HTTP ツールがネットワークに到達するのは、運用者が所有する[外向きアクセス制御（outbound capabilities）](/outbound-capabilities)を通じてのみです。これは各ツールを、名前付き操作、接続先、認証情報源、ライフタイムに結び付けます。
 
 ---
 
 ## ClawHavocスキルスキャナー
 
-ClawHavocスキャナーはエージェントスキルのコンテンツレベル防御を提供します。すべてのスキルファイルはロード前に行単位でスキャンされ、CriticalまたはHigh重大度の検出結果はスキルの実行をブロックします。
+ClawHavoc スキャナーは、エージェントスキルに対するコンテンツレベルの防御を提供します。認識されたテキストファイルはロード前にスキャンされます。Critical または High の検出結果はスキャンを失敗させます。検出や読み取りの失敗、リンク、特殊ファイル、上限超過もスキャンを失敗させます。部分的なスキャンがクリーンと報告されることはありません。
+
+コンテンツスキャンはデフォルトで有効であり、`SkillsConfig::scan_enabled` で任意に切り替えられます。ライブラリの呼び出し元は、`LoadedSkill` のスキャン状態と署名状態を強制する必要があります。検証は取得されたバンドルに適用されるものであり、元のディレクトリからの後続の読み取りや実行を不変にするものではありません。
+
+### 制限された読み取りと署名検証
+
+スキルの読み込みとスキャンは、ディレクトリハンドルを保持し、バンドル内のリンクを拒否します。ローダーは返却する命令テキストとして取得したものをスキャンするため、`SKILL.md` を読み取った後に差し替えても、未スキャンの命令に置き換えることはできません。シンボリックリンクされたスキルルートは拒否されます。信頼された親パスのエイリアスは選択時に解決されます。
+
+署名検証は、まず 1,000 ファイル、ディレクトリ階層 20、ファイルあたり 16 MiB、合計 64 MiB を上限とするプライベートなスナップショットを作成します。これにはバイナリアセットと署名ファイルが含まれます。上限を超えるバンドルやリンクを含むバンドルは、暗号学的検証の前に拒否されます。署名は現在 `symbi-skill-v2` エンベロープを使用します。ルートのみのレガシー署名は拒否されるため、`symbi skills sign DIR --key KEY.pem --domain publisher.example` で再署名する必要があります。
+
+`verify_skill_with_discovery(path, discovery, expected_domain)` は、明示的に信頼された DNS 権威と、その権威を通じて取得したディスカバリー文書を必要とします。署名が主張するドメインを検査し、取得されたコンテンツと信頼された鍵から、名前、コンテンツハッシュ、マニフェスト、鍵識別子を導出します。署名されたエンベロープは、形式、正規化されたドメイン、名前、鍵識別子、署名タイムスタンプ、順序付けられた完全なマニフェストを結び付けます。マニフェストの各エントリーは、ファイル内容をそのパスとは別にハッシュ化し、パスと内容の境界の曖昧さを防ぎます。タイムスタンプは発行者の主張であり、信頼できる時刻のエビデンスではありません。キャッシュされたピンは鍵を識別するものであり、現在のコンテンツを検証するものではありません。ディスカバリー文書を持たないローダーは、署名されたコンテンツを未検証として報告します。`symbi skills verify` はすべての検証失敗とディスカバリー失敗で非ゼロ終了し、`symbi skills scan` は不完全なスキャンで非ゼロ終了します。
+
+エンベロープは、形式、ドメイン、名前、鍵識別子、タイムスタンプ、そして可搬なスラッシュ区切りの UTF-8 パスを `sha256:HEX` のコンテンツダイジェストに対応付ける辞書順のオブジェクトを、この順に並べたコンパクトな UTF-8 JSON 配列です。除外されるのはルートの `.schemapin.sig` ファイルのみです。ペイロードは ECDSA P-256 と SHA-256 で署名されます。`.schemapin.sig` はメタデータのフィールド名を維持し、`schemapin_version = "symbi-skill-v2"` と `skill_hash = SHA256(payload)` を持ちます。利用側はこの形式をサポートする必要があります。レガシーの SchemaPin スキル検証ツールはこれを検証できません。ツールスキーマの署名とディスカバリー文書は、既存のプロトコルを維持します。`scripts/resign_skill.sh` は更新された実行ファイルを必要とし、公開済み署名を置き換える前に発行者の同一性を検査します。
 
 ### 重大度モデル
 
@@ -808,7 +431,7 @@ ClawHavocスキャナーはエージェントスキルのコンテンツレベ�
 `AllowedExecutablesOnly` ルールタイプは、エージェントスキルが呼び出せる実行可能ファイルを制限します：
 
 ```rust
-// これらの実行可能ファイルのみ許可 -- それ以外はすべてブロック
+// Only allow these executables — everything else is blocked
 ScanRule::AllowedExecutablesOnly(vec![
     "python3".into(),
     "node".into(),
@@ -818,23 +441,23 @@ ScanRule::AllowedExecutablesOnly(vec![
 
 ### カスタムルール
 
-ドメイン固有のパターンをClawHavocデフォルトと並行して追加できます：
+`SkillScanner::with_custom_rules` で、ClawHavoc のデフォルトと並行してルールを追加します。
 
 ```rust
-let mut scanner = SkillScanner::new();
-scanner.add_custom_rule(
-    "block-internal-api",
-    r"internal\.corp\.example\.com",
-    ScanSeverity::High,
-    "References to internal API endpoints are not allowed in skills",
-);
+let scanner = SkillScanner::with_custom_rules(vec![
+    ScanRule::DenyContentPattern(r"internal\.corp\.example\.com".into()),
+    ScanRule::DenyFileReference(".env.production".into()),
+    ScanRule::DenyShellPattern(r"curl[^|]*\|\s*sh".into()),
+]);
 ```
+
+`DenyContentPattern` と `DenyFileReference` の検出結果は Warning 重大度であるため、報告はされますがスキャンを失敗させません。`DenyShellPattern` の検出結果は Critical であり、スキャンを失敗させます。
 
 ---
 
 ## 不可視文字サニタイゼーション (`symbi-invis-strip`)
 
-`symbi-invis-strip` は、ランタイム全体で使用されるゼロ依存のユーティリティクレートで、何もレンダリングされないが意味を変える文字 — プロンプトインジェクションやポリシー回避攻撃の典型的なペイロード — を除去します。
+`symbi-invis-strip` は、何もレンダリングされないが意味を変える文字（プロンプトインジェクションの一般的な運び手）を除去する、依存関係ゼロのクレートです。
 
 ### 削除対象
 
@@ -849,358 +472,95 @@ scanner.add_custom_rule(
 
 ### 実行場所
 
-- 受信チャットおよび webhook ペイロード — オーケストレーターに到達する前
-- ツール呼び出し引数 — Cedar 評価に到達する前
-- スキルおよびエージェント DSL コンテンツ — スキャナーおよびパーサーに到達する前
+ランタイムがこれを呼び出すのは 1 か所だけです。ToolClad の `agent_summary` 引数型の値です。そこではベストエフォートのクリーンアップであり、安全性を支える制御ではありません。チャット入力、Webhook ペイロード、その他のツール引数、スキルのコンテンツは除去処理されません。これらについては、ポリシー、引数の検証、スキルスキャナーに依拠してください。
 
-### オプションのマークアップ除去
-
-オプトインの `sanitize_field_with_markup` バリアントはさらに以下を除去します：
-- `<!-- ... -->` HTML コメント
-- トリプルバッククォートのフェンス付きコードブロック
-
-マークアップ除去は、レンダラーによって隠されたマークアップに正当な用途がないサーフェス — 例えば、短いポリシー根拠フィールドや表示専用メタデータ — に適しています。マークダウンやコードを正当に含むフィールド（エージェントソース、ポリシー本体、ツール出力など）には適用されません。
+オプトインの `sanitize_field_with_markup` バリアントは、`<!-- ... -->` 形式の HTML コメントとフェンス付きコードブロックも除去します。隠されたマークアップに正当な用途がないフィールドにのみ使用してください。
 
 ---
 
 ## Cedar ポリシーリンター
 
-`.github/scripts/lint-cedar-policies.py` は、リポジトリ内のすべての `.cedar` ファイルに対して実行される静的解析パスです。これは、悪意のある（または侵害された）オーサリングフローが、正しく *見える* が、レビューアが期待するものとは異なる認可決定を生成する文字を含むポリシーを書き込む、というクラスの攻撃を捕捉します。
+`.github/scripts/lint-cedar-policies.py` は、正しく*見える*が、決定を変える文字を含むポリシーがないか、`.cedar` ファイルを検査します。
 
-### 検出対象
+- アクションおよびプリンシパルのリテラル内の**ホモグリフ**（ラテン文字 `a` の代わりのキリル文字 `а`（U+0430）など）。リソース名は検査されません。
+- 識別子、文字列リテラル、またはトークン間の**不可視制御文字**。
 
-- **ホモグリフ識別子** — キリル文字 `а`（U+0430）がラテン文字 `a` として、ギリシャ文字 `ο`（U+03BF）がラテン文字 `o` として、および principal/action/resource 名における同様のそっくりさん文字。
-- 識別子、文字列リテラル、またはトークン間の **不可視制御文字**。
-
-### 実行場所
-
-- **プリコミットフック** — どちらかのクラスの問題を導入するコミットをブロックします。
-- **CI** — 同じチェックが必須のテストジョブとして実行されるため、（`--no-verify` 経由で）フックを回避したコミットも CI で失敗します。
-
-データパス上の `symbi-invis-strip` と組み合わせることで、リンターはオーサリングパスの攻撃ベクトルを閉じます：不可視のトリックはリポジトリに入ることができず、実行時にすり抜けたものはポリシー評価の前に除去されます。
+`test` CI ワークフローは、すべての変更に対してこれを実行します。`scripts/pre-commit` を Git フックとしてインストールすると、同じ検査をローカルで実行します。
 
 ---
 
-## ネットワークセキュリティ
+## ネットワーク制御
 
-### セキュア通信
-
-**トランスポート層セキュリティ：**
-- すべての外部通信にTLS 1.3
-- サービス間通信のための相互TLS（mTLS）
-- 既知のサービスの証明書ピニング
-- 完全前方秘匿性
-
-**メッセージレベルセキュリティ：**
-- エージェントメッセージのエンドツーエンド暗号化
-- メッセージ認証コード（MAC）
-- タイムスタンプによるリプレイ攻撃防止
-- メッセージ順序保証
-
-```rust
-pub struct SecureChannel {
-    encryption_key: [u8; 32],
-    mac_key: [u8; 32],
-    send_counter: AtomicU64,
-    recv_counter: AtomicU64,
-}
-
-impl SecureChannel {
-    pub fn encrypt_message(&self, plaintext: &[u8]) -> Result<Vec<u8>> {
-        let counter = self.send_counter.fetch_add(1, Ordering::SeqCst);
-        let nonce = self.generate_nonce(counter);
-
-        let ciphertext = ChaCha20Poly1305::new(&self.encryption_key)
-            .encrypt(&nonce, plaintext)?;
-
-        let mac = Hmac::<Sha256>::new_from_slice(&self.mac_key)?
-            .chain_update(&ciphertext)
-            .chain_update(&counter.to_le_bytes())
-            .finalize()
-            .into_bytes();
-
-        Ok([ciphertext, mac.to_vec()].concat())
-    }
-}
-```
-
-### ネットワーク分離
-
-**サンドボックスネットワーク制御：**
-- デフォルトでネットワークアクセスなし
-- 外部接続の明示的許可リスト
-- トラフィック監視と異常検出
-- DNSフィルタリングと検証
-
-**ネットワークポリシー：**
-```yaml
-network_policy:
-  default_action: "deny"
-  allowed_destinations:
-    - domain: "api.openai.com"
-      ports: [443]
-      protocol: "https"
-    - ip_range: "10.0.0.0/8"
-      ports: [6333]  # Qdrant (only needed if using optional Qdrant backend)
-      protocol: "http"
-
-  monitoring:
-    log_all_connections: true
-    detect_anomalies: true
-    rate_limiting: true
-```
+- **サンドボックス：** Docker と gVisor は `network_mode = "none"` で起動します。Landlock はデフォルトで新規ソケットを拒否します（`require_network = true`）。本番環境は Docker のブリッジネットワークと Landlock の `require_network = false` を拒否します。
+- **外向きリクエスト**は、ガバナンス下の HTTP ツールと[外向きアクセス制御（outbound capabilities）](/outbound-capabilities)を経由します。
+- **SSRF ガード：** ユーザーやマニフェストから与えられた URL は `net_guard` によって検査され、HTTP 以外のスキーム、ループバック、プライベート、リンクローカル、クラウドメタデータのアドレスは拒否されます。この検査は字句的なものです。DNS を解決しないため、DNS リバインディングは防げません。
+- **TLS：** ランタイム API は平文の HTTP を提供します。`symbi up` の前段のリバースプロキシで TLS を終端してください。OPA クライアントは、上記のとおりリモートへの平文接続を拒否します。
 
 ---
 
-## インシデント対応
+## 暗号
 
-### セキュリティイベント検出
+| 用途 | アルゴリズム |
+|-----|-----------|
+| 保護された実行ジャーナル | SHA-256 ハッシュチェーンに対する Ed25519 署名 |
+| ローカルのエージェント間メッセージ | Ed25519 署名、バスごとに 1 つの鍵。暗号化なし |
+| スキル署名、SchemaPin、AgentPin | SHA-256 を用いた ECDSA P-256（ES256） |
+| 保存される API キー | Argon2 ハッシュ |
+| リリース成果物 | Sigstore cosign のキーレス署名。[リリース検証](/release-verification)を参照 |
 
-**自動検出：**
-- ポリシー違反監視
-- 異常行動検出
-- リソース使用異常
-- 認証失敗追跡
-
-**アラート分類：**
-```rust
-pub enum ViolationSeverity {
-    Info,       // Normal security events
-    Warning,    // Minor policy violations
-    Error,      // Confirmed security issues
-    Critical,   // Active security breaches
-}
-
-pub struct SecurityEvent {
-    pub id: Uuid,
-    pub timestamp: SystemTime,
-    pub severity: ViolationSeverity,
-    pub category: SecurityEventCategory,
-    pub description: String,
-    pub affected_components: Vec<ComponentId>,
-    pub recommended_actions: Vec<String>,
-}
-```
-
-### インシデント対応ワークフロー
-
-```mermaid
-graph TB
-    A[Security Event] --> B[Event Classification]
-    B --> C{Severity Level}
-
-    C -->|Info/Low| D[Log Event]
-    C -->|Medium| E[Alert Security Team]
-    C -->|High| F[Automatic Mitigation]
-    C -->|Critical| G[Emergency Response]
-
-    F --> H[Isolate Affected Components]
-    F --> I[Revoke Compromised Credentials]
-    F --> J[Preserve Evidence]
-
-    G --> H
-    G --> K[Notify Leadership]
-    G --> L[External Incident Response]
-```
-
-### 復旧手順
-
-**自動復旧：**
-- クリーンな状態でのエージェント再起動
-- 侵害された認証情報のキーローテーション
-- 再発防止のためのポリシー更新
-- システムヘルス検証
-
-**手動復旧：**
-- セキュリティイベントのフォレンジック分析
-- 根本原因分析と修復
-- セキュリティ制御更新
-- インシデント文書化と教訓
+ランタイムの鍵は、環境変数、ファイル、または OS のキーチェーンから取得します。シークレットは HashiCorp Vault または OpenBao から取得することもできます。`fips` フィーチャーは、暗号処理を FIPS モードの `aws-lc-rs` 経由にします。
 
 ---
 
-## セキュリティベストプラクティス
+## 配備
 
-### 開発ガイドライン
+### 本番モード
 
-1. **デフォルトでセキュア**: すべてのセキュリティ機能をデフォルトで有効化
-2. **最小権限の原則**: すべての操作に最小限の権限
-3. **多層防御**: 冗長性を持つ複数のセキュリティ層
-4. **セキュアな失敗**: セキュリティ失敗はアクセスを許可ではなく拒否すべき
-5. **すべてを監査**: セキュリティ関連操作の完全ログ
+本番配備では `SYMBIONT_ENV=production` を設定してください。未知の値は開発環境として扱われるのではなく拒否されます。本番モードは、とりわけ次を拒否します。
 
-### デプロイメントセキュリティ
-
-**環境ハードニング：**
-```bash
-# Disable unnecessary services
-systemctl disable cups bluetooth
-
-# Kernel hardening
-echo "kernel.dmesg_restrict=1" >> /etc/sysctl.conf
-echo "kernel.kptr_restrict=2" >> /etc/sysctl.conf
-
-# File system security
-mount -o remount,nodev,nosuid,noexec /tmp
-```
-
-**コンテナセキュリティ：**
-```dockerfile
-# Use minimal base image
-FROM scratch
-COPY --from=builder /app/symbiont /bin/symbiont
-
-# Run as non-root user
-USER 1000:1000
-
-# Set security options
-LABEL security.no-new-privileges=true
-```
-
-### 運用セキュリティ
-
-**監視チェックリスト：**
-- [ ] リアルタイムセキュリティイベント監視
-- [ ] ポリシー違反追跡
-- [ ] リソース使用異常検出
-- [ ] 認証失敗監視
-- [ ] 証明書有効期限追跡
-
-**メンテナンス手順：**
-- 定期的なセキュリティ更新とパッチ
-- スケジュールされたキーローテーション
-- ポリシーレビューと更新
-- セキュリティ監査と侵入テスト
-- インシデント対応計画テスト
-
----
-
-## セキュリティ設定
+- 開発ホスト（`none`）での実行
+- Docker のブリッジネットワークと Landlock の `require_network = false`
+- MCP スキーマ検証の無効化
 
 ### 環境変数
 
-```bash
-# Cryptographic settings
-export SYMBIONT_CRYPTO_PROVIDER=ring
-export SYMBIONT_KEY_STORE_TYPE=hsm
-export SYMBIONT_HSM_CONFIG_PATH=/etc/symbiont/hsm.conf
+| 変数 | 効果 |
+|----------|--------|
+| `SYMBIONT_ENV` | `production`/`prod`、`staging`、`development`（デフォルト）、または `test` |
+| `SYMBIONT_ALLOW_UNISOLATED` | `1` で本番以外の環境における `none` ティアを許可 |
+| `SYMBI_INSECURE_ALLOW_ALL` | `1` で許可ポリシーモードを有効化（開発専用） |
+| `SYMBIONT_REQUIRE_APPROVAL_TOOLS` | `symbi up` で人間の承認が必要なツール名（カンマ区切り） |
+| `SYMBIONT_OPA_URL`, `SYMBIONT_OPA_AUTH_TOKEN`, `SYMBIONT_OPA_ALLOW_INSECURE` | OPA バックエンドの場所、bearer トークン、ループバック専用の平文許可の上書き |
+| `SYMBIONT_SANDBOX_SUPERVISOR`, `SYMBIONT_SANDBOX_STATE_DIR` | サンドボックススーパーバイザーのバイナリと共有状態ディレクトリ |
+| `SYMBIONT_API_TOKEN` | レガシーのランタイム API トークン。非推奨であり、`--api-keys-file` を推奨 |
 
-# Audit settings
-export SYMBIONT_AUDIT_ENABLED=true
-export SYMBIONT_AUDIT_STORAGE=/var/audit/symbiont
-export SYMBIONT_AUDIT_RETENTION_DAYS=2555  # 7 years
+### コンテナイメージ
 
-# Security policies
-export SYMBIONT_POLICY_ENFORCEMENT=strict
-export SYMBIONT_DEFAULT_SANDBOX_TIER=gvisor
-export SYMBIONT_TOFU_ENABLED=true
-```
-
-### セキュリティ設定ファイル
-
-```toml
-[security]
-# Cryptographic settings
-crypto_provider = "ring"
-signature_algorithm = "ed25519"
-encryption_algorithm = "chacha20_poly1305"
-
-# Key management
-key_rotation_interval_days = 90
-hsm_enabled = true
-hsm_config_path = "/etc/symbiont/hsm.conf"
-
-# Audit settings
-audit_enabled = true
-audit_storage_path = "/var/audit/symbiont"
-audit_retention_days = 2555
-audit_compression = true
-
-# Sandbox security
-default_sandbox_tier = "gvisor"
-sandbox_escape_detection = true
-resource_limit_enforcement = "strict"
-
-# Network security
-tls_min_version = "1.3"
-certificate_pinning = true
-network_isolation = true
-
-# Policy enforcement
-policy_enforcement_mode = "strict"
-policy_violation_action = "deny_and_alert"
-emergency_override_enabled = false
-
-[tofu]
-enabled = true
-key_verification_required = true
-trust_on_first_use_timeout_hours = 24
-automatic_key_pinning = false
-```
+公開イメージは `debian:bookworm-slim` をベースとし、`/usr/local/bin/symbi` をインストールして、非特権の `symbi` ユーザーとして実行します。タグと compose の例については [Docker](/docker) を参照してください。
 
 ---
 
-## セキュリティメトリクス
+## 脆弱性の報告とサポート
 
-### 主要パフォーマンス指標
-
-**セキュリティ操作：**
-- ポリシー評価レイテンシ：平均 <1ms
-- 監査イベント生成率：10,000+ イベント/秒
-- セキュリティインシデント応答時間：<5分
-- 暗号操作スループット：70,000+ 操作/秒
-
-**コンプライアンスメトリクス：**
-- ポリシーコンプライアンス率：>99.9%
-- 監査証跡整合性：100%
-- セキュリティイベント偽陽性率：<1%
-- インシデント解決時間：<24時間
-
-**リスク評価：**
-- 脆弱性パッチ適用時間：<48時間
-- セキュリティ制御有効性：>95%
-- 脅威検出精度：>99%
-- 復旧時間目標：<1時間
+脆弱性は公開 Issue ではなく、security@thirdkey.ai に非公開で報告してください。3.0.x はセキュリティ修正を受けます。2.0.x は、2027-01-31 まで Symbiont 自体のコードに対する重大な修正を受けます。対応時間と開示ポリシーについては [SECURITY.md](https://github.com/ThirdKeyAI/Symbiont/blob/main/SECURITY.md) を、バイナリの来歴の確認については[リリース検証](/release-verification)を参照してください。
 
 ---
 
-## 将来の改良
+## 未実装の機能
 
-### 高度な暗号学
+ランタイムは現在、次を**提供していません**。
 
-**ポスト量子暗号：**
-- NIST承認のポスト量子アルゴリズム
-- 古典/ポスト量子ハイブリッドスキーム
-- 量子脅威の移行計画
-
-**準同型暗号：**
-- 暗号化データでのプライバシー保護計算
-- 近似算術のためのCKKSスキーム
-- 機械学習ワークフローとの統合
-
-**ゼロ知識証明：**
-- 計算検証のためのzk-SNARKs
-- プライバシー保護認証
-- コンプライアンス証明生成
-
-### AI強化セキュリティ
-
-**行動分析：**
-- 異常検出のための機械学習
-- 予測的セキュリティ分析
-- 適応的脅威対応
-
-**自動応答：**
-- 自己修復セキュリティ制御
-- 動的ポリシー生成
-- インテリジェントインシデント分類
+- HSM を利用した鍵、鍵のローテーション、暗号化されたエージェント間メッセージ
+- ランタイム API における TLS 終端、相互 TLS、証明書ピンニング
+- インシデントの自動検知、分類、対応
+- 使用前のツール動作の AI レビュー
+- 耐量子暗号
 
 ---
 
 ## 次のステップ
 
-- **[コントリビューション](/contributing)** - セキュリティ開発ガイドライン
-- **[ランタイムアーキテクチャ](/runtime-architecture)** - 技術実装詳細
-- **[APIリファレンス](/api-reference)** - セキュリティAPIドキュメント
-
-Symbiontセキュリティモデルは、規制産業と高保証環境に適したエンタープライズグレードの保護を提供します。その階層アプローチは、運用効率を維持しながら進化する脅威に対する堅牢な保護を確保します。
+- **[セキュリティ制御とエビデンス](/security/)**：制御カタログ
+- **[封じ込めガイド](/containment-branch-guide)**：各境界がカバーする経路
+- **[ランタイムアーキテクチャ](/runtime-architecture)**：コンポーネントの構成
+- **[コントリビューション](/contributing)**：セキュリティ開発ガイドライン

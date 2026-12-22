@@ -166,7 +166,7 @@ pub struct ResourceLimits {
 
 ### 沙箱架构
 
-运行时附带四个主机隔离后端 —— 全部为 OSS —— 外加一个独立的托管云后端（E2B）。其中三个带编号（Docker、gVisor、Firecracker）；`landlock` 使用名称并形成独立的准入分支。它无需容器守护进程即可隔离受监督的原生工作进程。运维方可在 DSL 的 `with { sandbox = ... }` 块中按智能体选择后端，或在 `[sandbox] tier = "..."` 中设置项目默认值。通过 HTTP 注册的智能体和计划智能体可明确选择 Landlock；省略沙箱时仍默认使用 Docker/Tier1。
+运行时附带四个主机隔离后端 —— 全部为 OSS —— 外加一个独立的托管云后端（E2B）。其中三个带编号（Docker、gVisor、Firecracker）；`landlock` 使用名称并形成独立的准入分支。它无需容器守护进程即可隔离受监督的原生工作进程。运维方可通过 DSL 的 `with sandbox = "..."` 属性按智能体选择后端，或在 `[sandbox] tier = "..."` 中设置项目默认值。通过 HTTP 注册的智能体和计划智能体可明确选择 Landlock；省略沙箱时仍默认使用 Docker/Tier1。
 
 准入检查使用 `SecurityTier::satisfies`。`Hosted < Tier1 < Tier2 < Tier3` 是编号
 阶梯。Landlock 只满足明确的 Landlock 要求或无隔离最低要求，不会隐式满足容器或虚拟机要求。
@@ -193,7 +193,7 @@ pub struct ResourceLimits {
 - 需要 `firecracker` 二进制，以及与之匹配的 `symbi-sandbox-guest` PID 1 服务和监督进程 —— 见 [`docs/firecracker-setup.md`](/firecracker-setup)。
 
 #### 托管执行：E2B（不是一个层级）
-E2B 是一个独立的托管云后端，**不是**第 1/2/3 层的对等项。它映射到编号阶梯中位于 `Tier1` 之下的 `SecurityTier::Hosted`。策略使用 `SecurityTier::satisfies`，因此独立 Landlock 分支的要求也会拒绝托管执行。仅可通过 DSL（`with { sandbox = "e2b" }`）选择启用。
+E2B 是一个独立的托管云后端，**不是**第 1/2/3 层的对等项。它映射到编号阶梯中位于 `Tier1` 之下的 `SecurityTier::Hosted`，同样也不满足 Landlock 要求。受治理的执行目前会拒绝它：选择 `sandbox = "e2b"` 会以 "hosted command transport is unavailable" 失败，且不会回退到主机。
 
 ---
 
@@ -228,28 +228,17 @@ let result = agent_bus.request(
 
 ### 安全功能
 
-**消息加密**：用于载荷保护的 AES-256-GCM
-**数字签名**：用于真实性的 Ed25519 签名
+**数字签名**：用于真实性的 Ed25519 签名，每个总线实例一个密钥
+**载荷**：不加密；本地消息保留在运行时进程内
 **消息路由**：基于策略的路由控制
 **速率限制**：每个代理的消息速率执行
-
-```rust
-pub struct SecureMessage {
-    pub id: MessageId,
-    pub sender: AgentId,
-    pub recipient: Option<AgentId>,
-    pub encrypted_payload: Vec<u8>,
-    pub signature: Ed25519Signature,
-    pub timestamp: SystemTime,
-}
-```
 
 ### 通信策略门控
 
 `CommunicationPolicyGate` 位于 DSL 内置函数和 `CommunicationBus` 之间。所有五个智能体间内置函数（`ask`、`delegate`、`send_to`、`parallel`、`race`）均通过它路由：
 
 1. **策略评估** —— 在发送任何消息之前检查 Cedar 风格的规则
-2. **消息创建** —— 带有 Ed25519 签名和 AES-256-GCM 加密的 `SecureMessage`
+2. **消息创建** —— 带有 Ed25519 签名的 `SecureMessage`（载荷不加密）
 3. **投递跟踪** —— 通过 `CommunicationBus` 跟踪消息状态和审计轨迹
 4. **响应记录** —— 使用 `RequestId` 关联跟踪请求/响应对
 
@@ -480,7 +469,6 @@ pub struct AuditEvent {
 **通信性能：**
 - **消息吞吐量**：100,000+ 消息/秒
 - **消息延迟**：本地路由 <10ms
-- **加密开销**：每条消息 <1ms
 - **内存池**：零分配消息传递
 
 **上下文和知识：**

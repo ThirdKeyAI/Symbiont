@@ -188,7 +188,7 @@ pub struct ResourceLimits {
 
 ### Arquitectura de Sandbox
 
-El runtime ofrece cuatro backends de aislamiento del host — todos OSS — más un backend separado de nube alojada (E2B). Tres llevan número (Docker, gVisor, Firecracker); `landlock` lleva nombre y forma una rama separada de admision. Aisla workers nativos supervisados sin un demonio de contenedores. Los operadores eligen el backend por agente mediante el bloque DSL `with { sandbox = ... }`, o establecen un valor predeterminado del proyecto en `[sandbox] tier = "..."`. Los agentes registrados por HTTP y los programados pueden seleccionar Landlock explicitamente; si se omite el sandbox mantienen Docker/Tier1 como valor predeterminado.
+El runtime ofrece cuatro backends de aislamiento del host — todos OSS — más un backend separado de nube alojada (E2B). Tres llevan número (Docker, gVisor, Firecracker); `landlock` lleva nombre y forma una rama separada de admision. Aisla workers nativos supervisados sin un demonio de contenedores. Los operadores eligen el backend por agente mediante el atributo DSL `with sandbox = "..."`, o establecen un valor predeterminado del proyecto en `[sandbox] tier = "..."`. Los agentes registrados por HTTP y los programados pueden seleccionar Landlock explicitamente; si se omite el sandbox mantienen Docker/Tier1 como valor predeterminado.
 
 La admision usa `SecurityTier::satisfies`. `Hosted < Tier1 < Tier2 < Tier3` es la
 escalera numerada. Landlock solo satisface un requisito explicito de Landlock o el
@@ -216,7 +216,7 @@ minimo sin aislamiento, por lo que no sustituye un requisito de contenedor o VM.
 - Requiere el binario `firecracker` más el servicio PID 1 `symbi-sandbox-guest` correspondiente y su supervisor — consulte [`docs/firecracker-setup.md`](/firecracker-setup).
 
 #### Ejecución alojada: E2B (no es un nivel)
-E2B es un backend separado de nube alojada, **no** un par de los Niveles 1/2/3. Se mapea a `SecurityTier::Hosted`, por debajo de `Tier1` en la escalera numerada. Las politicas usan `SecurityTier::satisfies`, por lo que los requisitos de la rama Landlock tambien rechazan la ejecucion alojada. Habilitable únicamente via DSL (`with { sandbox = "e2b" }`).
+E2B es un backend separado de nube alojada, **no** un par de los Niveles 1/2/3. Se mapea a `SecurityTier::Hosted`, por debajo de `Tier1` en la escalera numerada, y tampoco satisface un requisito de Landlock. La ejecución gobernada actualmente lo rechaza: seleccionar `sandbox = "e2b"` falla con "hosted command transport is unavailable", sin recurso al host como alternativa.
 
 ---
 
@@ -251,28 +251,17 @@ let result = agent_bus.request(
 
 ### Características de Seguridad
 
-**Cifrado de Mensajes**: AES-256-GCM para protección de carga útil
-**Firmas Digitales**: Firmas Ed25519 para autenticidad
+**Firmas Digitales**: Firmas Ed25519 para autenticidad, una clave por instancia del bus
+**Cargas Útiles**: sin cifrado; los mensajes locales permanecen dentro del proceso del runtime
 **Enrutamiento de Mensajes**: Controles de enrutamiento basados en políticas
 **Limitación de Velocidad**: Aplicación de velocidad de mensaje por agente
-
-```rust
-pub struct SecureMessage {
-    pub id: MessageId,
-    pub sender: AgentId,
-    pub recipient: Option<AgentId>,
-    pub encrypted_payload: Vec<u8>,
-    pub signature: Ed25519Signature,
-    pub timestamp: SystemTime,
-}
-```
 
 ### Compuerta de Politica de Comunicacion
 
 El `CommunicationPolicyGate` se ubica entre los builtins del DSL y el CommunicationBus. Los cinco builtins inter-agente (`ask`, `delegate`, `send_to`, `parallel`, `race`) se enrutan a traves de el:
 
 1. **Evaluacion de politica** — reglas de estilo Cedar verificadas antes de enviar cualquier mensaje
-2. **Creacion de mensaje** — `SecureMessage` con firma Ed25519 y cifrado AES-256-GCM
+2. **Creacion de mensaje** — `SecureMessage` con una firma Ed25519 (la carga útil no se cifra)
 3. **Seguimiento de entrega** — estado del mensaje y rastro de auditoria via el CommunicationBus
 4. **Registro de respuesta** — pares solicitud/respuesta rastreados con correlacion `RequestId`
 
@@ -503,7 +492,6 @@ pub struct AuditEvent {
 **Rendimiento de Comunicación:**
 - **Throughput de Mensajes**: Más de 100,000 mensajes/segundo
 - **Latencia de Mensajes**: <10ms para enrutamiento local
-- **Sobrecarga de Cifrado**: <1ms por mensaje
 - **Pool de Memoria**: Paso de mensajes sin asignación
 
 **Contexto y Conocimiento:**

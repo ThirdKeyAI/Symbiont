@@ -181,7 +181,7 @@ pub struct ResourceLimits {
 
 ### サンドボックスアーキテクチャ
 
-ランタイムは4つのホスト分離バックエンド（すべて OSS）と、独立したホスト型クラウドバックエンド（E2B）を提供します。そのうち3つは番号付きです（Docker、gVisor、Firecracker）。`landlock` は名前で指定し、独立した受付分岐を形成します。コンテナデーモンなしでネイティブの監視付きワーカーを分離します。運用者は DSL の `with { sandbox = ... }` ブロックでエージェントごとにバックエンドを選択するか、`[sandbox] tier = "..."` でプロジェクトのデフォルトを設定します。HTTP 登録エージェントとスケジュール済みエージェントは Landlock を明示的に選択できます。省略時の既定値は Docker/Tier1 のままです。
+ランタイムは4つのホスト分離バックエンド（すべて OSS）と、独立したホスト型クラウドバックエンド（E2B）を提供します。そのうち3つは番号付きです（Docker、gVisor、Firecracker）。`landlock` は名前で指定し、独立した受付分岐を形成します。コンテナデーモンなしでネイティブの監視付きワーカーを分離します。運用者は DSL の `with sandbox = "..."` 属性でエージェントごとにバックエンドを選択するか、`[sandbox] tier = "..."` でプロジェクトのデフォルトを設定します。HTTP 登録エージェントとスケジュール済みエージェントは Landlock を明示的に選択できます。省略時の既定値は Docker/Tier1 のままです。
 
 受付判定には `SecurityTier::satisfies` を使用します。`Hosted < Tier1 < Tier2 < Tier3`
 が番号付きのはしごです。Landlock は明示的な Landlock 要件または分離なしの最小要件だけを満たし、
@@ -209,7 +209,7 @@ pub struct ResourceLimits {
 - `firecracker` バイナリと、対応する `symbi-sandbox-guest` の PID 1 サービスおよびスーパーバイザーが必要 — [`docs/firecracker-setup.md`](/firecracker-setup) を参照。
 
 #### ホスト型実行：E2B（ティアではない）
-E2B は独立したホスト型クラウドバックエンドであり、Tier 1/2/3 の **対等な存在ではありません**。番号付きのはしごでは `Tier1` より下の `SecurityTier::Hosted` にマップされます。ポリシーは `SecurityTier::satisfies` を使うため、独立した Landlock 分岐の要件もホスト型実行を拒否します。DSL（`with { sandbox = "e2b" }`）経由でのみオプトイン可能です。
+E2B は独立したホスト型クラウドバックエンドであり、Tier 1/2/3 の **対等な存在ではありません**。番号付きのはしごでは `Tier1` より下の `SecurityTier::Hosted` にマップされ、Landlock の要件も満たしません。ガバナンス下の実行は現在これを拒否します。`sandbox = "e2b"` を選択すると "hosted command transport is unavailable" で失敗し、ホストへのフォールバックはありません。
 
 ---
 
@@ -244,28 +244,17 @@ let result = agent_bus.request(
 
 ### セキュリティ機能
 
-**メッセージ暗号化**: ペイロード保護のためのAES-256-GCM
-**デジタル署名**: 真正性のためのEd25519署名
+**デジタル署名**: 真正性のためのEd25519署名（バスインスタンスごとに 1 つの鍵）
+**ペイロード**: 暗号化されません。ローカルメッセージはランタイムプロセス内に留まります
 **メッセージルーティング**: ポリシーベースのルーティング制御
 **レート制限**: エージェント毎のメッセージレート実行
-
-```rust
-pub struct SecureMessage {
-    pub id: MessageId,
-    pub sender: AgentId,
-    pub recipient: Option<AgentId>,
-    pub encrypted_payload: Vec<u8>,
-    pub signature: Ed25519Signature,
-    pub timestamp: SystemTime,
-}
-```
 
 ### 通信ポリシーゲート
 
 `CommunicationPolicyGate` はDSLビルトインとCommunicationBusの間に位置します。5つのエージェント間ビルトイン（`ask`、`delegate`、`send_to`、`parallel`、`race`）はすべてこのゲートを経由します：
 
 1. **ポリシー評価** -- メッセージ送信前にCedarスタイルのルールがチェックされる
-2. **メッセージ作成** -- Ed25519署名とAES-256-GCM暗号化を備えた `SecureMessage`
+2. **メッセージ作成** -- Ed25519署名を備えた `SecureMessage`（ペイロードは暗号化されません）
 3. **配信追跡** -- CommunicationBus経由でメッセージステータスと監査証跡を管理
 4. **レスポンスログ** -- `RequestId` 相関によるリクエスト/レスポンスペアの追跡
 
@@ -496,7 +485,6 @@ pub struct AuditEvent {
 **通信パフォーマンス:**
 - **メッセージスループット**: 毎秒100,000メッセージ以上
 - **メッセージレイテンシ**: ローカルルーティングで10ms未満
-- **暗号化オーバーヘッド**: メッセージあたり1ms未満
 - **メモリプーリング**: ゼロアロケーションメッセージパッシング
 
 **コンテキスト＆ナレッジ:**

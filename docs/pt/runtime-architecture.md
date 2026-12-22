@@ -187,7 +187,7 @@ pub struct ResourceLimits {
 
 ### Arquitetura de Sandbox
 
-O runtime entrega quatro backends de isolamento no host — todos OSS — mais um backend separado de nuvem hospedada (E2B). Três são numerados (Docker, gVisor, Firecracker); o `landlock` é nomeado e forma um ramo separado de admissão. Ele isola workers nativos supervisionados sem daemon de contêiner. Operadores escolhem o backend por agente via o bloco DSL `with { sandbox = ... }`, ou definem um padrão de projeto em `[sandbox] tier = "..."`. Agentes registrados por HTTP e agendados podem selecionar Landlock explicitamente; quando o sandbox é omitido, Docker/Tier1 continua sendo o padrão.
+O runtime entrega quatro backends de isolamento no host — todos OSS — mais um backend separado de nuvem hospedada (E2B). Três são numerados (Docker, gVisor, Firecracker); o `landlock` é nomeado e forma um ramo separado de admissão. Ele isola workers nativos supervisionados sem daemon de contêiner. Operadores escolhem o backend por agente via o atributo DSL `with sandbox = "..."`, ou definem um padrão de projeto em `[sandbox] tier = "..."`. Agentes registrados por HTTP e agendados podem selecionar Landlock explicitamente; quando o sandbox é omitido, Docker/Tier1 continua sendo o padrão.
 
 A admissão usa `SecurityTier::satisfies`. `Hosted < Tier1 < Tier2 < Tier3` é a
 escada numerada. Landlock satisfaz apenas um requisito explícito de Landlock ou o
@@ -217,9 +217,9 @@ mínimo sem isolamento e não substitui um requisito de contêiner ou VM.
 Configuração via `[sandbox.firecracker]` em `symbiont.toml`. O operador deve fornecer (a) uma imagem de kernel compatível com Firecracker e (b) uma imagem de sistema de arquivos raiz com o serviço PID 1 `symbi-sandbox-guest` correspondente e seu supervisor. Veja [`docs/firecracker-setup.md`](firecracker-setup.md) para um guia rápido passo a passo.
 
 #### Execução hospedada: E2B
-**O E2B é um backend de sandbox em nuvem hospedado, não uma camada de isolamento no host.** Fica fora da escada Tier 1 → Tier 3. O código roda na infraestrutura do E2B via API HTTPS; o runtime envia apenas um cliente HTTP. Defina `E2B_API_KEY` e selecione-o por agente com `with { sandbox = "e2b" }`. Não há flag `--sandbox e2b` no `symbi init` — o E2B é intencionalmente opt-in apenas via DSL, pois representa um modelo de confiança diferente das camadas no host. O runtime mapeia `E2B → SecurityTier::Hosted`, abaixo de `Tier1` na escada numerada. As políticas usam `SecurityTier::satisfies`, então requisitos do ramo separado de Landlock também rejeitam a execução hospedada.
+O E2B é um backend separado de nuvem hospedada, **não** um par das camadas Tier 1/2/3. Ele mapeia para `SecurityTier::Hosted`, abaixo de `Tier1` na escada numerada, e também não satisfaz um requisito de Landlock. A execução governada atualmente o rejeita: selecionar `sandbox = "e2b"` falha com "hosted command transport is unavailable", sem fallback para o host.
 
-> **As três camadas de isolamento no host — Docker, gVisor e Firecracker — são todas entregues no runtime OSS.** Operadores escolhem a camada por agente via o bloco DSL `with { sandbox = ... }`, ou definem um padrão de projeto via `[sandbox] tier = "..."` em `symbiont.toml`.
+> **As três camadas de isolamento no host — Docker, gVisor e Firecracker — são todas entregues no runtime OSS.** Operadores escolhem a camada por agente via o atributo DSL `with sandbox = "..."`, ou definem um padrão de projeto via `[sandbox] tier = "..."` em `symbiont.toml`.
 
 ---
 
@@ -254,28 +254,17 @@ let result = agent_bus.request(
 
 ### Recursos de Segurança
 
-**Criptografia de Mensagens**: AES-256-GCM para proteção de payload
-**Assinaturas Digitais**: Assinaturas Ed25519 para autenticidade
+**Assinaturas Digitais**: Assinaturas Ed25519 para autenticidade, uma chave por instância do barramento
+**Payloads**: não criptografados; as mensagens locais permanecem dentro do processo do runtime
 **Roteamento de Mensagens**: Controles de roteamento baseados em políticas
 **Limitação de Taxa**: Aplicação de taxa de mensagem por agente
-
-```rust
-pub struct SecureMessage {
-    pub id: MessageId,
-    pub sender: AgentId,
-    pub recipient: Option<AgentId>,
-    pub encrypted_payload: Vec<u8>,
-    pub signature: Ed25519Signature,
-    pub timestamp: SystemTime,
-}
-```
 
 ### Portão de Políticas de Comunicação
 
 O `CommunicationPolicyGate` fica entre os builtins do DSL e o CommunicationBus. Todos os cinco builtins inter-agente (`ask`, `delegate`, `send_to`, `parallel`, `race`) são roteados através dele:
 
 1. **Avaliação de políticas** — regras no estilo Cedar verificadas antes de qualquer mensagem ser enviada
-2. **Criação de mensagem** — `SecureMessage` com assinatura Ed25519 e criptografia AES-256-GCM
+2. **Criação de mensagem** — `SecureMessage` com uma assinatura Ed25519 (o payload não é criptografado)
 3. **Rastreamento de entrega** — status da mensagem e trilha de auditoria via o CommunicationBus
 4. **Registro de respostas** — pares de requisição/resposta rastreados com correlação `RequestId`
 
@@ -506,7 +495,6 @@ pub struct AuditEvent {
 **Performance de Comunicação:**
 - **Throughput de Mensagens**: Mais de 100.000 mensagens/segundo
 - **Latência de Mensagens**: <10ms para roteamento local
-- **Overhead de Criptografia**: <1ms por mensagem
 - **Pool de Memória**: Passagem de mensagens sem alocação
 
 **Contexto e Conhecimento:**
