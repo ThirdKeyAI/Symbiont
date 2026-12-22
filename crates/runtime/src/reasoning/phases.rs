@@ -189,6 +189,7 @@ impl AgentLoop<Reasoning> {
                 .saturating_sub(self.state.total_usage.total_tokens)
                 .min(self.config.max_output_tokens),
             temperature: self.config.temperature,
+            model: self.config.model.clone(),
             tool_definitions: self.config.tool_definitions.clone(),
             // Propagate the loop's tool_choice preference so providers
             // honor `LoopConfig::tool_choice` (e.g. ToolChoice::Any to

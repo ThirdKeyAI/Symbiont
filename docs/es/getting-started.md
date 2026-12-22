@@ -296,7 +296,10 @@ El comando resuelve nombres de agentes buscando: ruta directa, luego el director
 ```bash
 symbi run assistant -i 'Summarize this document'
 symbi run agents/recon.symbi -i '{"target": "10.0.1.5"}' --max-iterations 5
+symbi run assistant -i 'Summarize this document' --model claude-haiku-5-5
 ```
+
+`--model` elige el modelo para las llamadas de inferencia de la ejecucion en lugar del modelo configurado del proveedor, y el diario de la ejecucion lo registra.
 
 Los comandos de herramientas, los parsers y la ejecucion de MCP y PTY requieren el
 backend de contenedor seleccionado, una imagen cacheada con los ejecutables

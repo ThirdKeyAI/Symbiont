@@ -1,8 +1,8 @@
 # Verificar la versión 3.0
 
-Esta guía corresponde a v3.0.1. Ejecute las comprobaciones cuando la publicación haya terminado y estén disponibles todos los archivos indicados. El contrato de salida y la selección de Landlock para agentes registrados cambian la API Rust; consulte la migración en [acceso saliente](/es/outbound-capabilities).
+Esta guía corresponde a v3.0.2. Ejecute las comprobaciones cuando la publicación haya terminado y estén disponibles todos los archivos indicados. El contrato de salida y la selección de Landlock para agentes registrados cambian la API Rust; consulte la migración en [acceso saliente](/es/outbound-capabilities).
 
-Obtén el commit público a partir de la etiqueta `v3.0.1` del repositorio de confianza, como se muestra abajo. No tomes el commit esperado de un registro de origen descargado sin verificar. Gitea conserva el historial completo y GitHub contiene la exportación OSS filtrada. Sus identificadores difieren; las firmas y la procedencia de los paquetes se refieren al commit público.
+Obtén el commit público a partir de la etiqueta `v3.0.2` del repositorio de confianza, como se muestra abajo. No tomes el commit esperado de un registro de origen descargado sin verificar. Gitea conserva el historial completo y GitHub contiene la exportación OSS filtrada. Sus identificadores difieren; las firmas y la procedencia de los paquetes se refieren al commit público.
 
 ## Elegir un archivo
 
@@ -13,7 +13,7 @@ Obtén el commit público a partir de la etiqueta `v3.0.1` del repositorio de co
 | macOS ARM64 | `aarch64-apple-darwin` | `.tar.gz` |
 | Windows x86_64 | `x86_64-pc-windows-msvc` | `.zip` |
 
-Ejemplo: `symbi-v3.0.1-x86_64-unknown-linux-gnu.tar.gz`. No hay un archivo precompilado para macOS Intel; instala desde el código fuente. Los binarios de macOS y Windows no proporcionan aislamiento Landlock.
+Ejemplo: `symbi-v3.0.2-x86_64-unknown-linux-gnu.tar.gz`. No hay un archivo precompilado para macOS Intel; instala desde el código fuente. Los binarios de macOS y Windows no proporcionan aislamiento Landlock.
 
 Los diarios protegidos de ejecución y las rutas que dependen de ellos requieren Unix actualmente. Los binarios de Windows ofrecen las funciones portátiles de la CLI; la ejecución programada protegida, la admisión persistente de chat y las mejoras gobernadas rechazan las operaciones no compatibles. Una compilación correcta en Windows no demuestra un aislamiento equivalente.
 
@@ -23,10 +23,10 @@ Estos comandos requieren Bash, GitHub CLI y Cosign 3.1+. Usa un directorio vací
 
 ```bash
 set -euo pipefail
-RELEASE_SHA=$(gh api repos/ThirdKeyAI/Symbiont/commits/v3.0.1 --jq .sha)
+RELEASE_SHA=$(gh api repos/ThirdKeyAI/Symbiont/commits/v3.0.2 --jq .sha)
 [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-ARCHIVE=symbi-v3.0.1-x86_64-unknown-linux-gnu.tar.gz
-gh release download v3.0.1 --repo ThirdKeyAI/Symbiont \
+ARCHIVE=symbi-v3.0.2-x86_64-unknown-linux-gnu.tar.gz
+gh release download v3.0.2 --repo ThirdKeyAI/Symbiont \
   --pattern "$ARCHIVE" --pattern "$ARCHIVE.sig" --pattern "$ARCHIVE.pem" \
   --pattern 'checksums.txt*' --pattern release-source.json
 ```
@@ -38,7 +38,7 @@ cosign bundle create --artifact checksums.txt \
   --signature checksums.txt.sig --certificate checksums.txt.pem \
   --out checksums.sigstore.json
 cosign verify-blob --bundle checksums.sigstore.json \
-  --certificate-identity 'https://github.com/ThirdKeyAI/Symbiont/.github/workflows/release-binaries.yml@refs/tags/v3.0.1' \
+  --certificate-identity 'https://github.com/ThirdKeyAI/Symbiont/.github/workflows/release-binaries.yml@refs/tags/v3.0.2' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   --certificate-github-workflow-sha "$RELEASE_SHA" \
   checksums.txt
@@ -57,17 +57,17 @@ sha256sum --check selected-checksums.txt
 cat release-source.json
 ```
 
-El registro debe contener la etiqueta `v3.0.1` y el commit `$RELEASE_SHA`. Extrae y ejecuta el binario solo tras una verificación satisfactoria. Para verificar la firma del archivo por separado, repite los comandos de creación y verificación con `"$ARCHIVE"`, `"$ARCHIVE.sig"` y `"$ARCHIVE.pem"`. En Windows puedes usar Git Bash o herramientas equivalentes y después extraer el ZIP.
+El registro debe contener la etiqueta `v3.0.2` y el commit `$RELEASE_SHA`. Extrae y ejecuta el binario solo tras una verificación satisfactoria. Para verificar la firma del archivo por separado, repite los comandos de creación y verificación con `"$ARCHIVE"`, `"$ARCHIVE.sig"` y `"$ARCHIVE.pem"`. En Windows puedes usar Git Bash o herramientas equivalentes y después extraer el ZIP.
 
 El instalador del repositorio verifica la suma SHA-256 del manifiesto HTTPS antes de extraer, mediante `sha256sum` o `shasum`. Instala la última versión en `~/.symbi/bin`; no realiza la comprobación independiente de identidad Sigstore. Define `SYMBI_INSTALL_DIR` para el proceso `bash` si necesitas otra raíz de instalación. Usa una descarga manual para fijar una versión.
 
 ## Contenedores y crates
 
-Las imágenes versionadas son `ghcr.io/thirdkeyai/symbi:3.0.1` y `ghcr.io/thirdkeyai/symbi-a2ui:3.0.1`. Verifica ambas antes del despliegue:
+Las imágenes versionadas son `ghcr.io/thirdkeyai/symbi:3.0.2` y `ghcr.io/thirdkeyai/symbi-a2ui:3.0.2`. Verifica ambas antes del despliegue:
 
 ```bash
-cosign verify ghcr.io/thirdkeyai/symbi:3.0.1 \
-  --certificate-identity 'https://github.com/ThirdKeyAI/Symbiont/.github/workflows/docker-build.yml@refs/tags/v3.0.1' \
+cosign verify ghcr.io/thirdkeyai/symbi:3.0.2 \
+  --certificate-identity 'https://github.com/ThirdKeyAI/Symbiont/.github/workflows/docker-build.yml@refs/tags/v3.0.2' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   --certificate-github-workflow-sha "$RELEASE_SHA"
 ```
@@ -76,7 +76,7 @@ Verifique las versiones exactas no retiradas y las sumas de los archivos. Los pa
 
 | Crates | Version |
 | --- | --- |
-| `symbi`, `symbi-dsl`, `symbi-runtime`, `repl-core`, `repl-cli`, `repl-lsp`, `symbi-shell` | 3.0.1 |
+| `symbi`, `symbi-dsl`, `symbi-runtime`, `repl-core`, `repl-cli`, `repl-lsp`, `symbi-shell` | 3.0.2 |
 | `repl-proto`, `symbi-session`, `symbi-sandbox-guest`, `symbi-sandbox-supervisor` | 2.0.1 |
 | `symbi-approval-relay` | 0.1.2 |
 | `symbi-channel-adapter` | 0.1.7 |

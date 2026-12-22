@@ -1,6 +1,6 @@
 # Symbiont Release Runbook
 
-Last updated: 2026-12-12
+Last updated: 2026-12-21
 
 ## Pre-Release Checklist
 
@@ -25,6 +25,9 @@ The 3.0.1 release updates the same seven crates to 3.0.1. It also publishes
 `symbi-channel-adapter` 0.1.7 and `symbi-approval-relay` 0.1.2, because their
 manifests moved to `axum` 0.8 and `jsonwebtoken` 12 after the versions on
 crates.io were published. The other helpers keep their versions.
+
+The 3.0.2 release updates the same seven crates to 3.0.2. Every helper keeps
+its 3.0.1 version.
 
 ### 2. Check Published Versions vs Source
 

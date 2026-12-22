@@ -160,7 +160,7 @@ chat coordinator is not one of them.
 ## Blob task handoffs
 
 [Blob](https://blob.locker/) keeps encrypted files and pinned checkpoints between
-agents. With the matching Blob connector release, run in your project:
+agents. With Blob 0.2.0 or later, run in your project:
 
 ```sh
 blob daemon start
@@ -194,7 +194,7 @@ Symbiont policy both apply. Stored content remains untrusted. A failed or timed-
 invocation stops the governed session with an unconfirmed outcome: reconcile
 saved state before retrying. The protected journal path currently requires Unix.
 
-For the real-daemon integration check, build the matching Blob branch and run:
+For the real-daemon integration check, build Blob 0.2.0 or later and run:
 
 ```sh
 BLOB_TEST_BINARY=/absolute/path/to/blob cargo test -p symbi-runtime \

@@ -334,7 +334,10 @@ The command resolves agent names by searching: direct path, then `agents/` direc
 ```bash
 symbi run assistant -i 'Summarize this document'
 symbi run agents/recon.symbi -i '{"target": "10.0.1.5"}' --max-iterations 5
+symbi run assistant -i 'Summarize this document' --model claude-haiku-5-5
 ```
+
+`--model` selects the model for the run's inference calls instead of the provider's configured model, and the run journal records it.
 
 Tool commands, parsers, MCP and PTY execution require the selected container
 backend, a cached image with the declared executables, and explicit data mounts.

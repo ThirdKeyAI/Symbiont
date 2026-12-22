@@ -72,6 +72,12 @@ pub async fn run(matches: &ArgMatches) {
             eprintln!("✗ --invocation-id is not yet supported by managed CLI agents; no execution started.");
             std::process::exit(1);
         }
+        if matches.get_one::<String>("model").is_some() {
+            eprintln!(
+                "✗ --model is not yet supported by managed CLI agents; no execution started."
+            );
+            std::process::exit(1);
+        }
         #[cfg(feature = "cli-executor")]
         {
             super::managed_cli::run_claude_code(matches, &meta, &input, &source_policy).await;
@@ -97,6 +103,7 @@ pub async fn run(matches: &ArgMatches) {
     let (conv, mut config) =
         symbi_runtime::improvement::operational::profile(&execution_settings, &input);
     config.max_iterations = max_iterations;
+    config.model = matches.get_one::<String>("model").cloned();
     // Merely installing the feature or initializing another workflow changes
     // nothing. Only the explicit CLI selection opens the improvement store.
     let improvement = matches.get_one::<String>("improvement").map(|workflow| {

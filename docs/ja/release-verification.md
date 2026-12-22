@@ -1,8 +1,8 @@
 # 3.0 リリースの検証
 
-このガイドは v3.0.1 を対象とします。公開が完了し、記載されたすべてのファイルが揃ってから検証してください。外向きアクセス制御と登録済みエージェントの Landlock 選択により Rust API が変更されます。[外向きアクセス制御](/ja/outbound-capabilities)の移行説明を確認してください。
+このガイドは v3.0.2 を対象とします。公開が完了し、記載されたすべてのファイルが揃ってから検証してください。外向きアクセス制御と登録済みエージェントの Landlock 選択により Rust API が変更されます。[外向きアクセス制御](/ja/outbound-capabilities)の移行説明を確認してください。
 
-以下の手順で、信頼するリポジトリの `v3.0.1` タグから公開コミットを取得してください。未検証のダウンロード済みソース記録から、期待するコミットを取得しないでください。Gitea は完全な履歴、GitHub は OSS のみを抽出した履歴を保持するため、コミット ID は異なります。署名とパッケージの来歴は公開コミットに対応します。
+以下の手順で、信頼するリポジトリの `v3.0.2` タグから公開コミットを取得してください。未検証のダウンロード済みソース記録から、期待するコミットを取得しないでください。Gitea は完全な履歴、GitHub は OSS のみを抽出した履歴を保持するため、コミット ID は異なります。署名とパッケージの来歴は公開コミットに対応します。
 
 ## アーカイブの選択
 
@@ -13,7 +13,7 @@
 | macOS ARM64 | `aarch64-apple-darwin` | `.tar.gz` |
 | Windows x86_64 | `x86_64-pc-windows-msvc` | `.zip` |
 
-例：`symbi-v3.0.1-x86_64-unknown-linux-gnu.tar.gz`。Intel Mac 向けのビルド済みアーカイブはありません。ソースからインストールしてください。macOS や Windows のバイナリは Landlock による隔離を提供しません。
+例：`symbi-v3.0.2-x86_64-unknown-linux-gnu.tar.gz`。Intel Mac 向けのビルド済みアーカイブはありません。ソースからインストールしてください。macOS や Windows のバイナリは Landlock による隔離を提供しません。
 
 保護された実行ジャーナルと、それに依存する実行経路には、現在 Unix が必要です。Windows バイナリは移植可能な CLI 機能を提供しますが、保護されたスケジュール実行、永続的なチャット受付、管理された改善は、未対応の操作を拒否します。Windows でコンパイルが成功しても、同等の隔離が保証されるわけではありません。
 
@@ -23,10 +23,10 @@
 
 ```bash
 set -euo pipefail
-RELEASE_SHA=$(gh api repos/ThirdKeyAI/Symbiont/commits/v3.0.1 --jq .sha)
+RELEASE_SHA=$(gh api repos/ThirdKeyAI/Symbiont/commits/v3.0.2 --jq .sha)
 [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
-ARCHIVE=symbi-v3.0.1-x86_64-unknown-linux-gnu.tar.gz
-gh release download v3.0.1 --repo ThirdKeyAI/Symbiont \
+ARCHIVE=symbi-v3.0.2-x86_64-unknown-linux-gnu.tar.gz
+gh release download v3.0.2 --repo ThirdKeyAI/Symbiont \
   --pattern "$ARCHIVE" --pattern "$ARCHIVE.sig" --pattern "$ARCHIVE.pem" \
   --pattern 'checksums.txt*' --pattern release-source.json
 ```
@@ -38,7 +38,7 @@ cosign bundle create --artifact checksums.txt \
   --signature checksums.txt.sig --certificate checksums.txt.pem \
   --out checksums.sigstore.json
 cosign verify-blob --bundle checksums.sigstore.json \
-  --certificate-identity 'https://github.com/ThirdKeyAI/Symbiont/.github/workflows/release-binaries.yml@refs/tags/v3.0.1' \
+  --certificate-identity 'https://github.com/ThirdKeyAI/Symbiont/.github/workflows/release-binaries.yml@refs/tags/v3.0.2' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   --certificate-github-workflow-sha "$RELEASE_SHA" \
   checksums.txt
@@ -57,17 +57,17 @@ sha256sum --check selected-checksums.txt
 cat release-source.json
 ```
 
-ソース情報にはタグ `v3.0.1` とコミット `$RELEASE_SHA` が必要です。検証が成功してから展開・実行してください。アーカイブの署名を個別に検証するには、同じバンドル作成・検証コマンドを `"$ARCHIVE"`、`"$ARCHIVE.sig"`、`"$ARCHIVE.pem"` に対して実行します。Windows では Git Bash または同等の検証ツールを使用し、その後 ZIP を展開できます。
+ソース情報にはタグ `v3.0.2` とコミット `$RELEASE_SHA` が必要です。検証が成功してから展開・実行してください。アーカイブの署名を個別に検証するには、同じバンドル作成・検証コマンドを `"$ARCHIVE"`、`"$ARCHIVE.sig"`、`"$ARCHIVE.pem"` に対して実行します。Windows では Git Bash または同等の検証ツールを使用し、その後 ZIP を展開できます。
 
 リポジトリのインストーラーは、展開前に HTTPS のリリース一覧に記載された SHA-256 を `sha256sum` または `shasum` で検証します。最新版を `~/.symbi/bin` にインストールしますが、独立した Sigstore ID 検証は行いません。インストール先のルートを変える場合は `bash` プロセスに `SYMBI_INSTALL_DIR` を設定してください。バージョンを固定する場合は手動でダウンロードします。
 
 ## コンテナーとクレート
 
-バージョン付きイメージは `ghcr.io/thirdkeyai/symbi:3.0.1` と `ghcr.io/thirdkeyai/symbi-a2ui:3.0.1` です。デプロイ前に両方を検証してください。
+バージョン付きイメージは `ghcr.io/thirdkeyai/symbi:3.0.2` と `ghcr.io/thirdkeyai/symbi-a2ui:3.0.2` です。デプロイ前に両方を検証してください。
 
 ```bash
-cosign verify ghcr.io/thirdkeyai/symbi:3.0.1 \
-  --certificate-identity 'https://github.com/ThirdKeyAI/Symbiont/.github/workflows/docker-build.yml@refs/tags/v3.0.1' \
+cosign verify ghcr.io/thirdkeyai/symbi:3.0.2 \
+  --certificate-identity 'https://github.com/ThirdKeyAI/Symbiont/.github/workflows/docker-build.yml@refs/tags/v3.0.2' \
   --certificate-oidc-issuer 'https://token.actions.githubusercontent.com' \
   --certificate-github-workflow-sha "$RELEASE_SHA"
 ```
@@ -76,7 +76,7 @@ cosign verify ghcr.io/thirdkeyai/symbi:3.0.1 \
 
 | Crates | Version |
 | --- | --- |
-| `symbi`, `symbi-dsl`, `symbi-runtime`, `repl-core`, `repl-cli`, `repl-lsp`, `symbi-shell` | 3.0.1 |
+| `symbi`, `symbi-dsl`, `symbi-runtime`, `repl-core`, `repl-cli`, `repl-lsp`, `symbi-shell` | 3.0.2 |
 | `repl-proto`, `symbi-session`, `symbi-sandbox-guest`, `symbi-sandbox-supervisor` | 2.0.1 |
 | `symbi-approval-relay` | 0.1.2 |
 | `symbi-channel-adapter` | 0.1.7 |

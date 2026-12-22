@@ -293,7 +293,10 @@ symbi run <agent-name-or-file> --input <json>
 ```bash
 symbi run assistant -i 'Summarize this document'
 symbi run agents/recon.symbi -i '{"target": "10.0.1.5"}' --max-iterations 5
+symbi run assistant -i 'Summarize this document' --model claude-haiku-5-5
 ```
+
+`--model` 为本次运行的推理调用指定模型，取代提供商配置的模型，运行日志会记录该选择。
 
 工具命令、解析器、MCP 和 PTY 执行都需要所选的容器后端、一个包含所声明可执行文件
 的已缓存镜像，以及显式的数据挂载。后端不可用时不能回退到主机执行。所选的智能体

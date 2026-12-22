@@ -398,6 +398,22 @@ async fn app_main() {
                         .default_value("10"),
                 )
                 .arg(
+                    Arg::new("model")
+                        .long("model")
+                        .value_name("MODEL")
+                        .value_parser(|value: &str| {
+                            if value.is_empty()
+                                || value.len() > 256
+                                || value.chars().any(|c| c.is_whitespace() || c.is_control())
+                            {
+                                Err("expected a model ID such as claude-haiku-5-5")
+                            } else {
+                                Ok(value.to_string())
+                            }
+                        })
+                        .help("Model for this run's inference calls (default: the provider's configured model)"),
+                )
+                .arg(
                     Arg::new("invocation-id")
                         .long("invocation-id")
                         .value_name("UUID")

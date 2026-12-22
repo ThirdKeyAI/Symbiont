@@ -230,6 +230,10 @@ pub struct LoopConfig {
     /// existing behavior for callers that don't set this explicitly.
     #[serde(default = "default_loop_temperature")]
     pub temperature: f32,
+    /// Model for this run's inference calls. `None` uses the provider's
+    /// configured model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     /// Per-call output-token ceiling; the max_tokens sent to the provider
     /// each turn is min(remaining budget, this).
     #[serde(default = "default_max_output_tokens")]
@@ -296,6 +300,7 @@ impl Default for LoopConfig {
             max_concurrent_tools: 5,
             context_token_budget: 32_000,
             temperature: default_loop_temperature(),
+            model: None,
             max_output_tokens: default_max_output_tokens(),
             max_delegation_depth: default_max_delegation_depth(),
             delegation_depth: 0,

@@ -287,7 +287,10 @@ symbi run <agent-name-or-file> --input <json>
 ```bash
 symbi run assistant -i 'Summarize this document'
 symbi run agents/recon.symbi -i '{"target": "10.0.1.5"}' --max-iterations 5
+symbi run assistant -i 'Summarize this document' --model claude-haiku-5-5
 ```
+
+`--model` は、プロバイダーに設定されたモデルの代わりに、その実行の推論呼び出しで使うモデルを指定します。選択は実行ジャーナルに記録されます。
 
 ツールコマンド、パーサー、MCP、PTY の実行には、選択されたコンテナバックエンド、宣言された実行ファイルを含むキャッシュ済みイメージ、および明示的なデータマウントが必要です。バックエンドが利用できない場合、ホスト実行にフォールバックすることはできません。選択されたエージェント設定とプロジェクトの既定値は、推論の前に検査されます。実行には保護された `.symbiont/governed/` ストレージも必要で、公開の監査参照が出力されます。[コマンドの設定](/toolclad-command-boundary)および[実行監査](/run-audit)を参照してください。
 

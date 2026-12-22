@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.2] - 2026-12-21
+
+### Added
+
+- Governed Blob handoffs. A `[servers.blob.blob]` entry in `mcp-config.toml`
+  sends Blob's five storage tools through a runtime-owned connection to a
+  same-user local Blob daemon instead of spawning `blob mcp`. The runtime
+  checks the daemon's owner, reads the scoped token (`env.BLOB_TOKEN`,
+  `token_env` or `token_file`) before Cedar authorization, always verifies the
+  SchemaPin signature, and records the run UUID in checkpoints. Workers get no
+  socket, mount or token. Requires Blob 0.2.0 or later (`blob connect
+  symbiont`); see `docs/mcp-tools.md`.
+- ToolClad `array` and `object` argument types (JSON, at most 32 KiB).
+  MCP-backed tools now pass integers, numbers, booleans, arrays and objects
+  with their JSON type, and leave out optional arguments that were not
+  supplied instead of sending empty strings.
+- `symbi run --model <MODEL>` selects the model for one run's inference calls,
+  for example `--model claude-haiku-5-5`. `LoopConfig` has a matching optional
+  `model` field, and the run journal's start record includes it. Bedrock runs
+  now honor a per-run model as well. Managed CLI agents refuse the flag.
+
+### Fixed
+
+- `symbi run` failed with a 400 on every current Claude model, because the
+  reasoning loop always sent its 0.3 default temperature. Claude models after
+  Opus 4.6 no longer receive a temperature, on the Anthropic API or on Bedrock.
+  The same applies to OpenAI's GPT-5 and later on Bedrock and on the OpenAI
+  API, which now also receive `max_completion_tokens` instead of `max_tokens`.
+  OpenRouter and local OpenAI-compatible endpoints are unchanged.
+
+### Changed
+
+- `RmcpStdioClient::list_tools` returns `rmcp` 3 `Tool` values (`rmcp` moved
+  from 2.2 to 3.15).
+- Support for the 2.0.x line ends 2027-01-31. Until then 2.0 receives only
+  critical fixes to Symbiont's own code; its dependency advisories are fixed
+  only in 3.0.x. See `SECURITY.md`.
+
+### Security
+
+- Dependency upgrades clear the five advisories 3.0.1 listed as known: `rmcp`
+  3.15 (RUSTSEC-2026-0457, -0462), `ed25519-dalek` 3 with `curve25519-dalek`
+  5.1 (RUSTSEC-2026-0620), `rusqlite` 0.44 with its bundled SQLite
+  (RUSTSEC-2026-0459), and `agentpin` 0.3.1 and `schemapin` 1.3.1 on `p256`
+  0.14, which drops `crypto-bigint` 0.5 (RUSTSEC-2026-0387). `cargo audit` and
+  `cargo deny` pass.
+- `deny.toml` and `.cargo/audit.toml` ignore eight "unmaintained" notices
+  published this month, each with a reason: `chrono`, `chrono-tz`,
+  `pin-utils`, `humantime`, `unsafe-libyaml`, `zbus_names`, `zvariant` and
+  `zvariant_derive`. None is a vulnerability.
+
 ## [3.0.1] - 2026-12-12
 
 ### Added

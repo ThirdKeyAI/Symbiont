@@ -295,7 +295,10 @@ Der Befehl loest Agentennamen auf, indem er zuerst den direkten Pfad und dann da
 ```bash
 symbi run assistant -i 'Summarize this document'
 symbi run agents/recon.symbi -i '{"target": "10.0.1.5"}' --max-iterations 5
+symbi run assistant -i 'Summarize this document' --model claude-haiku-5-5
 ```
+
+`--model` waehlt das Modell fuer die Inferenzaufrufe des Laufs anstelle des konfigurierten Modells des Anbieters; das Lauf-Journal zeichnet die Wahl auf.
 
 Tool-Befehle, Parser, MCP und PTY-Ausfuehrung erfordern das ausgewaehlte
 Container-Backend, ein zwischengespeichertes Image mit den deklarierten

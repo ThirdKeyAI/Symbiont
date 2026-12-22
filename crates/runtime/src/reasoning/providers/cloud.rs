@@ -4,7 +4,9 @@
 //! tool calling and structured output support across OpenAI, Anthropic,
 //! and OpenRouter backends.
 
-use crate::http_input::llm_client::{LlmClient, LlmProvider};
+use crate::http_input::llm_client::{
+    accepts_temperature, adapt_openai_body, LlmClient, LlmProvider,
+};
 use crate::reasoning::conversation::Conversation;
 use crate::reasoning::inference::*;
 use crate::reasoning::prompt_cache::{
@@ -227,6 +229,9 @@ impl CloudInferenceProvider {
             }
         }
 
+        if matches!(self.client.provider(), LlmProvider::OpenAI) {
+            adapt_openai_body(&mut body, model);
+        }
         body
     }
 
@@ -249,8 +254,8 @@ impl CloudInferenceProvider {
             "max_tokens": options.max_tokens,
         });
 
-        // Anthropic uses temperature in metadata, not a direct field always present
-        if options.temperature > 0.0 {
+        // Models after Claude Opus 4.6 reject a non-default temperature with a 400.
+        if options.temperature > 0.0 && accepts_temperature(model) {
             body["temperature"] = serde_json::json!(options.temperature);
         }
 
@@ -578,6 +583,7 @@ impl InferenceProvider for CloudInferenceProvider {
             let resp_json = self
                 .client
                 .bedrock_converse(
+                    model,
                     system,
                     &messages,
                     &tools,
@@ -789,6 +795,28 @@ impl InferenceProvider for CloudInferenceProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temperature_is_kept_only_for_models_that_accept_it() {
+        for model in [
+            "claude-3-5-sonnet-20241022",
+            "claude-sonnet-4-20250514",
+            "claude-haiku-4-5",
+            "claude-sonnet-4-6",
+            "claude-opus-4-6",
+        ] {
+            assert!(accepts_temperature(model), "{model}");
+        }
+        for model in [
+            "claude-opus-4-7",
+            "claude-haiku-5-5",
+            "claude-sonnet-5-6",
+            "claude-opus-5-6",
+            "claude-fable-5-2",
+        ] {
+            assert!(!accepts_temperature(model), "{model}");
+        }
+    }
 
     #[test]
     fn token_accounting_includes_cached_input_and_rejects_counter_truncation() {

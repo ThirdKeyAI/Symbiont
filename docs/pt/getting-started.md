@@ -295,7 +295,10 @@ O comando resolve nomes de agentes pesquisando: caminho direto, depois o diretó
 ```bash
 symbi run assistant -i 'Summarize this document'
 symbi run agents/recon.symbi -i '{"target": "10.0.1.5"}' --max-iterations 5
+symbi run assistant -i 'Summarize this document' --model claude-haiku-5-5
 ```
+
+`--model` escolhe o modelo para as chamadas de inferência da execução em vez do modelo configurado do provedor, e o journal da execução o registra.
 
 Comandos de ferramentas, parsers e a execução de MCP e PTY exigem o backend de
 contêiner selecionado, uma imagem em cache com os executáveis declarados e

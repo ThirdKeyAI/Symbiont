@@ -448,11 +448,11 @@ impl SymbiMcpServer {
 
 #[tool_handler]
 impl ServerHandler for SymbiMcpServer {
-    fn get_info(&self) -> ServerInfo {
-        // ServerInfo (alias for InitializeResult) became #[non_exhaustive]
+    fn get_info(&self) -> ServerConfig {
+        // ServerConfig (alias for InitializeResult) became #[non_exhaustive]
         // in rmcp 1.x; out-of-crate code can no longer use struct literal
         // syntax even with `..Default::default()`. Build via mutation.
-        let mut info = ServerInfo::default();
+        let mut info = ServerConfig::default();
         info.instructions = Some(
             "Symbiont AI Agent Runtime — invoke agents, parse DSL, \
              manage agent definitions, verify schemas via SchemaPin"
@@ -487,13 +487,14 @@ impl ServerHandler for SymbiMcpServer {
         &self,
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
-    ) -> Result<ReadResourceResult, McpError> {
+    ) -> Result<rmcp::model::ReadResourceResponse, McpError> {
         if request.uri == "file:///AGENTS.md" {
             match self.read_project_file("AGENTS.md", 64 * 1024) {
                 Ok(content) => Ok(ReadResourceResult::new(vec![ResourceContents::text(
                     content,
                     "file:///AGENTS.md",
-                )])),
+                )])
+                .into()),
                 Err(_) => Err(McpError::new(
                     ErrorCode::INVALID_PARAMS,
                     "AGENTS.md not found",
