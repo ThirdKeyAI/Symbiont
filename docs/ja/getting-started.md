@@ -554,7 +554,7 @@ cd crates/runtime && cargo run --example context_example
 | `orga-adaptive` | 高度な推論プリミティブ | いいえ |
 | `cron` | 永続cronスケジューリング | いいえ |
 | `cli-executor` | ガバナンス対象のAI CLIサブプロセス（Claude Code など） — Mode B | **はい** |
-| `native-sandbox` | ネイティブプロセスサンドボックス | いいえ |
+| `native-sandbox` | ローカルデバッグ用にツールをホスト上で直接実行します。隔離は一切なく、デバッグビルドでのみコンパイルされます。隔離されたネイティブワーカーには [Landlock](/landlock-development/) を使用してください | いいえ |
 | `metrics` | OpenTelemetryメトリクス/トレーシング | いいえ |
 | `mcp-client` | MCPベースのToolCladツール実行、stdio経由（SchemaPin検証済み） | No |
 | `toolclad-browser` | ブラウザ（CDP）ToolCladバックエンド — スタブのみ；CDPバックエンドが実装されるまで明示的なエラーを返す | No |

@@ -391,7 +391,7 @@ control that silently degraded to "off" is worse than one that refuses to load.
   helpers whose execution features are disabled.
 
 See [the 2.0 migration guide](docs/migration-2.0.md) for required manifest and Rust
-API changes, and [release validation](docs/release-2.0-validation.md) for evidence
+API changes, and [release validation](https://github.com/ThirdKeyAI/Symbiont/blob/v2.0.0/docs/release-2.0-validation.md) for evidence
 and limits.
 
 ## [1.21.1] - 2026-10-07
@@ -504,8 +504,8 @@ all. Nothing in the runtime's behavior changes on x86_64 Linux.
   governance does not claim to improve model accuracy by itself. A separate real
   model and Landlock receipt workflow verifies exact approvals, missing-relay
   refusal, interruption, signed reconciliation without replay and explicit recovery.
-  See [phase 2 findings](docs/governed-intake-phase2.md) and
-  [1.21.0 validation](docs/release-1.21-validation.md).
+  See [phase 2 findings](https://github.com/ThirdKeyAI/Symbiont/blob/v1.21.0/docs/governed-intake-phase2.md) and
+  [1.21.0 validation](https://github.com/ThirdKeyAI/Symbiont/blob/v1.21.0/docs/release-1.21-validation.md).
 
 ### Deployment
 

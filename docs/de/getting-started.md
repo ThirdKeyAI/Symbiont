@@ -569,7 +569,7 @@ cd crates/runtime && cargo run --example context_example
 | `orga-adaptive` | Erweiterte Reasoning-Primitiven | Nein |
 | `cron` | Persistentes Cron-Scheduling | Nein |
 | `cli-executor` | Verwaltete KI-CLI-Subprozesse (Claude Code etc.) — Mode B | **Yes** |
-| `native-sandbox` | Native Prozess-Sandbox | Nein |
+| `native-sandbox` | Fuehrt Tools fuer lokales Debugging direkt auf dem Host aus. Bietet keine Isolation und kompiliert nur in Debug-Builds; fuer isolierte native Worker siehe [Landlock](/landlock-development/) | Nein |
 | `metrics` | OpenTelemetry Metriken/Tracing | Nein |
 | `mcp-client` | MCP-gestuetzte ToolClad-Tool-Ausfuehrung ueber stdio (SchemaPin-verifiziert) | No |
 | `toolclad-browser` | Browser-ToolClad-Backend (CDP) — nur ein Platzhalter; liefert einen expliziten Fehler, bis das CDP-Backend verfuegbar ist | No |

@@ -927,37 +927,3 @@ pub enum SecurityEventType {
 2. ハートビートのイテレーションを削減: `max_iterations`を低く設定
 3. コンテキストサイズを監視: エージェントの出力の冗長性を確認
 4. コンテキストのアーカイブを有効化: 保持ポリシーを設定
-
-## v0.9.0からの移行
-
-v1.0.0リリースでは本番環境の堅牢化機能が追加されました。ジョブ定義を更新してください：
-
-```diff
- schedule {
-   name: "my-job"
-   agent: "my-agent"
-   cron: "0 0 * * * *"
-+
-+  # 同時実行制限を追加
-+  max_concurrent: 2
-+
-+  # ID検証のためのAgentPinを追加
-+  agent_pin_jwt: "${AGENT_PIN_JWT}"
-+
-+  policy {
-+    require_agent_pin: true
-+  }
- }
-```
-
-設定を更新：
-
-```diff
- [scheduler]
- tick_interval_seconds = 1
-+ max_jitter_seconds = 30
-+ default_max_retries = 3
-+ shutdown_timeout_seconds = 60
-```
-
-破壊的なAPI変更はありません。すべてのv0.9.0ジョブは引き続き動作します。

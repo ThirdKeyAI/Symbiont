@@ -82,4 +82,4 @@ Verifique as versões exatas não retiradas e as somas dos arquivos. Os pacotes 
 | `symbi-channel-adapter` | 0.1.7 |
 | `symbi-invis-strip` | 0.3.0 |
 
-Consulte a [validação](/release-3.0-validation/) para conhecer os testes e seus limites, e a [migração](/migration-2.0/) antes de atualizar uma implantação (ambas em inglês).
+Consulte a [validação](/containment-evidence/) para conhecer os testes e seus limites, e a [migração](/migration-2.0/) antes de atualizar uma implantação (ambas em inglês).

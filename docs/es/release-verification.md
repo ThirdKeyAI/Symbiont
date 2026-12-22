@@ -82,4 +82,4 @@ Verifique las versiones exactas no retiradas y las sumas de los archivos. Los pa
 | `symbi-channel-adapter` | 0.1.7 |
 | `symbi-invis-strip` | 0.3.0 |
 
-Consulta la [validación](/release-3.0-validation/) para conocer las pruebas y sus límites, y la [migración](/migration-2.0/) antes de actualizar un despliegue (ambas en inglés).
+Consulta la [validación](/containment-evidence/) para conocer las pruebas y sus límites, y la [migración](/migration-2.0/) antes de actualizar un despliegue (ambas en inglés).

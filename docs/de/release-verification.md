@@ -82,4 +82,4 @@ Prüfen Sie die genauen, nicht zurückgezogenen Crate-Versionen und Archiv-Prüf
 | `symbi-channel-adapter` | 0.1.7 |
 | `symbi-invis-strip` | 0.3.0 |
 
-Die [Validierung](/release-3.0-validation/) beschreibt Tests und Grenzen. Lesen Sie vor einem Upgrade die [Migrationsanleitung](/migration-2.0/) (beide auf Englisch).
+Die [Validierung](/containment-evidence/) beschreibt Tests und Grenzen. Lesen Sie vor einem Upgrade die [Migrationsanleitung](/migration-2.0/) (beide auf Englisch).

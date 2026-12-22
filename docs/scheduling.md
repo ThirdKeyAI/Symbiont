@@ -2,15 +2,16 @@
 
 ## Overview
 
-The [governed execution guide](scheduled-execution.md) describes this branch's
-runtime behavior: registration stores configuration without executing an agent;
-API, manual and timer invocations get distinct run IDs and real terminal results.
+The [governed execution guide](scheduled-execution.md) describes the runtime
+behavior: registration stores configuration without executing an agent; API,
+manual and timer invocations get distinct run IDs and real terminal results.
 History reaches `succeeded` after execution and cleanup, and includes output,
 errors and protected audit references. Managed CLI scheduling, routed models,
 and external-agent transport remain unavailable on the default service. The
 selected command boundary can use [Firecracker](firecracker-setup.md) for oneshot
-tools, parsers, MCP stdio and PTY sessions when matching guest artifacts are provisioned. See the [branch guide](containment-branch-guide.md) for
-operator-visible differences and remaining coverage.
+tools, parsers, MCP stdio and PTY sessions when matching guest artifacts are
+provisioned. See the [containment operator guide](containment-branch-guide.md)
+for operator-visible behavior and remaining coverage.
 
 Symbiont's scheduling system provides production-grade cron-based task execution for AI agents. The system supports:
 
@@ -949,37 +950,3 @@ Or programmatically via the runtime HTTP API — see [API Reference](/api-refere
 2. Reduce heartbeat iterations: Lower `max_iterations`
 3. Monitor context size: Review agent output verbosity
 4. Enable context archiving: Configure retention policies
-
-## Migration from v0.9.0
-
-The v1.0.0 release adds production hardening features. Update your job definitions:
-
-```diff
- schedule {
-   name: "my-job"
-   agent: "my-agent"
-   cron: "0 0 * * * *"
-+
-+  # Add concurrency limit
-+  max_concurrent: 2
-+
-+  # Add AgentPin for identity verification
-+  agent_pin_jwt: "${AGENT_PIN_JWT}"
-+
-+  policy {
-+    require_agent_pin: true
-+  }
- }
-```
-
-Update configuration:
-
-```diff
- [scheduler]
- tick_interval_seconds = 1
-+ max_jitter_seconds = 30
-+ default_max_retries = 3
-+ shutdown_timeout_seconds = 60
-```
-
-No breaking API changes. All v0.9.0 jobs continue to work.

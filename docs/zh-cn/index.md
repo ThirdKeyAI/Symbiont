@@ -4,7 +4,7 @@ nav_exclude: true
 
 # Symbiont 文档
 
-**Symbiont 2.0：** 升级前请阅读[迁移指南](/migration-2.0/)和[发布验证指南](release-verification.md)。提示词缓存和受治理改进仍为可选功能，需要显式启用；现有代理不会自动启用这些功能。
+**Symbiont 3.x：** 升级前请阅读[迁移指南](/migration-2.0/)和[发布验证指南](release-verification.md)。提示词缓存和受治理改进仍为可选功能，需要显式启用；现有代理不会自动启用这些功能。
 
 用于构建智能体应用的策略治理平台。在明确的策略、身份和审计控制下执行 AI 智能体和工具。
 

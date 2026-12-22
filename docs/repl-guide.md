@@ -1,16 +1,15 @@
 # Symbiont REPL Guide
 
-> **Branch execution status:** Async builtins retain the invoking caller's identity.
+> **Execution context:** Async builtins retain the invoking caller's identity.
 > The bridge freezes its project root, and default `reason()`/`tool_call()` calls
 > require protected run journals and return public audit references. Direct
 > inference calls also require journals; `:audit` lists their public references.
-> Function and
-> behavior declarations persist across inputs, and running behaviors keep a snapshot
-> of their helpers. The legacy REPL syntax does not implement canonical per-agent
-> sandbox selection. Explicit unsupported tier, sandbox, resource and execution-policy
-> requirements now fail registration. See
+> Function and behavior declarations persist across inputs, and running behaviors
+> keep a snapshot of their helpers. The legacy REPL syntax does not implement
+> canonical per-agent sandbox selection. Explicit unsupported tier, sandbox,
+> resource and execution-policy requirements fail registration. See
 > [DSL invocation context](dsl-invocation-context.md) and the
-> [branch guide](containment-branch-guide.md) for current coverage.
+> [containment operator guide](containment-branch-guide.md) for current coverage.
 
 
 The Symbiont REPL (Read-Eval-Print Loop) provides an interactive environment for developing, testing, and debugging Symbiont agents and DSL code.

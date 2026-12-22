@@ -4,7 +4,7 @@ nav_exclude: true
 
 # Symbiont Dokumentation
 
-**Symbiont 2.0:** Lesen Sie vor dem Upgrade die [Migrationsanleitung](/migration-2.0/) und [Release-Verifizierung](release-verification.md). Prompt-Caching und gesteuerte Verbesserungen bleiben ausdrücklich optional; bestehende Agenten werden nicht automatisch umgestellt.
+**Symbiont 3.x:** Lesen Sie vor dem Upgrade die [Migrationsanleitung](/migration-2.0/) und [Release-Verifizierung](release-verification.md). Prompt-Caching und gesteuerte Verbesserungen bleiben ausdrücklich optional; bestehende Agenten werden nicht automatisch umgestellt.
 
 Richtliniengesteuerte Plattform zum Bau agentischer Anwendungen. Fuehren Sie KI-Agenten und Tools unter expliziten Richtlinien-, Identitaets- und Audit-Kontrollen aus.
 

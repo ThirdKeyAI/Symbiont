@@ -68,7 +68,7 @@ bind the selected agent's sandbox; canonical DSL/REPL binding remains open.
 egress brokerage, race-resistant host mount resolution and broader failure
 recovery remain outstanding. Native HTTP retains its DNS-aware broker controls;
 selecting a command container does not put the HTTP client inside that container.
-See the [branch guide](containment-branch-guide.md) for current coverage.
+See the [containment operator guide](containment-branch-guide.md) for current coverage.
 
 ## Verification
 

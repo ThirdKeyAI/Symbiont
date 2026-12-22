@@ -82,4 +82,4 @@ cosign verify ghcr.io/thirdkeyai/symbi:3.0.2 \
 | `symbi-channel-adapter` | 0.1.7 |
 | `symbi-invis-strip` | 0.3.0 |
 
-テストとその限界は[リリース検証結果](/release-3.0-validation/)を参照してください。既存環境を更新する前に[移行ガイド](/migration-2.0/)を確認してください（どちらも英語）。
+テストとその限界は[リリース検証結果](/containment-evidence/)を参照してください。既存環境を更新する前に[移行ガイド](/migration-2.0/)を確認してください（どちらも英語）。

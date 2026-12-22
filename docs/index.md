@@ -2,9 +2,11 @@
 
 Policy-governed platform for building agentic applications. Execute AI agents and tools under explicit policy, identity, and audit controls.
 
-**Symbiont 2.0:** Start with the [migration guide](migration-2.0.md) and
-[release verification](release-verification.md). Optional [prompt caching](prompt-caching.md)
-and [governed improvements](governed-improvements.md) require explicit opt-in.
+**Symbiont 3.x:** Start with the [migration guide](migration-2.0.md) and
+[release verification](release-verification.md); 3.0 Rust API changes are listed
+under [outbound capabilities](outbound-capabilities.md#coverage-and-migration).
+Optional [prompt caching](prompt-caching.md) and
+[governed improvements](governed-improvements.md) require explicit opt-in.
 
 ## Start where your job starts
 
@@ -271,7 +273,7 @@ Actions flow through runtime controls:
 - **Prepared calls** — the authorized invocation is frozen, single-use, and re-checked at dispatch
 - **Policy checks** — Cedar plus the supported inline rules, both fail-closed, before every tool call
 - **Tool verification** — SchemaPin cryptographic verification of tool schemas
-- **Containment** — Docker, gVisor or Firecracker workers, with no host fallback
+- **Containment** — Landlock, Docker, gVisor or Firecracker workers, with no host fallback
 - **Operator approval** — human review of the complete request, released by digest rather than by ID
 - **Secrets control** — Vault/OpenBao backends, encrypted local storage, agent namespaces
 - **Audit logging** — tamper-evident records written before the effect, not after

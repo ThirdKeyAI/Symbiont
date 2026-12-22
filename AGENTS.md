@@ -81,13 +81,10 @@ resolver had to be lifted for this path; see
 
 ## Releasing
 
-See `docs/release-runbook.md` for the full release process, including:
-
-- How to determine which crates need version bumps
-- Cross-crate version reference update checklist
-- CI verification steps before tagging
-- Docker build cache pitfalls
-- crates.io publish order
+Maintainers keep the release runbook (version bumps, cross-crate version
+references, CI checks before tagging, Docker cache pitfalls and crates.io publish
+order) privately. To check a published release, follow
+`docs/release-verification.md`.
 
 ## OSS Sync
 

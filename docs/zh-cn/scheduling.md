@@ -937,37 +937,3 @@ pub enum SecurityEventType {
 2. 减少心跳迭代次数：降低 `max_iterations`
 3. 监控上下文大小：审查智能体输出的详细程度
 4. 启用上下文归档：配置保留策略
-
-## 从 v0.9.0 迁移
-
-v1.0.0 版本新增了生产加固功能。请更新您的任务定义：
-
-```diff
- schedule {
-   name: "my-job"
-   agent: "my-agent"
-   cron: "0 0 * * * *"
-+
-+  # 添加并发限制
-+  max_concurrent: 2
-+
-+  # 添加 AgentPin 进行身份验证
-+  agent_pin_jwt: "${AGENT_PIN_JWT}"
-+
-+  policy {
-+    require_agent_pin: true
-+  }
- }
-```
-
-更新配置：
-
-```diff
- [scheduler]
- tick_interval_seconds = 1
-+ max_jitter_seconds = 30
-+ default_max_retries = 3
-+ shutdown_timeout_seconds = 60
-```
-
-没有破坏性的 API 变更。所有 v0.9.0 的任务将继续正常工作。

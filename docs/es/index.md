@@ -4,7 +4,7 @@ nav_exclude: true
 
 # Documentacion de Symbiont
 
-**Symbiont 2.0:** Antes de actualizar, consulta la [guía de migración](/migration-2.0/) y la [verificación de la versión](release-verification.md). La caché de prompts y las mejoras gobernadas siguen siendo opcionales y requieren activación explícita; no se habilitan automáticamente para los agentes existentes.
+**Symbiont 3.x:** Antes de actualizar, consulta la [guía de migración](/migration-2.0/) y la [verificación de la versión](release-verification.md). La caché de prompts y las mejoras gobernadas siguen siendo opcionales y requieren activación explícita; no se habilitan automáticamente para los agentes existentes.
 
 Plataforma gobernada por politicas para construir aplicaciones agenticas. Ejecute agentes de IA y herramientas bajo controles explicitos de politicas, identidad y auditoria.
 

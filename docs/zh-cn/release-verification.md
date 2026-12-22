@@ -82,4 +82,4 @@ cosign verify ghcr.io/thirdkeyai/symbi:3.0.2 \
 | `symbi-channel-adapter` | 0.1.7 |
 | `symbi-invis-strip` | 0.3.0 |
 
-测试及其适用范围见[发布验证结果](/release-3.0-validation/)。更新现有部署前请阅读[迁移指南](/migration-2.0/)（均为英文）。
+测试及其适用范围见[发布验证结果](/containment-evidence/)。更新现有部署前请阅读[迁移指南](/migration-2.0/)（均为英文）。

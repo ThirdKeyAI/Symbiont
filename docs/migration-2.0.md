@@ -132,9 +132,9 @@ Test success; versioned Docker tags require both workflows.
 The Linux suite uses real restricted workers and synthetic providers. It covers
 onboarding, file grants, source queries, Git snapshots/capacity/crash cleanup,
 managed CLI transport, exact approvals, durable retry refusal and reconciliation.
-It does not establish model quality or independent human review. See
-[release validation](release-2.0-validation.md) for the branch's measured results
-and remaining qualification boundaries.
+It does not establish model quality or independent human review. See the
+[2.0 release validation](https://github.com/ThirdKeyAI/Symbiont/blob/v2.0.0/docs/release-2.0-validation.md)
+for the measured results and remaining qualification boundaries.
 
 ## Authentication, source ownership and evidence limits
 

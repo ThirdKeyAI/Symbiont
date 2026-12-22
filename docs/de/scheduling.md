@@ -962,37 +962,3 @@ Oder programmatisch ueber die Runtime-HTTP-API — siehe [API-Referenz](/api-ref
 2. Heartbeat-Iterationen reduzieren: `max_iterations` verringern
 3. Kontextgroesse ueberwachen: Ausfuehrlichkeit der Agentenausgabe ueberpruefen
 4. Kontextarchivierung aktivieren: Aufbewahrungsrichtlinien konfigurieren
-
-## Migration von v0.9.0
-
-Das Release v1.0.0 fuegt Produktionshaertungsfunktionen hinzu. Aktualisieren Sie Ihre Auftragsdefinitionen:
-
-```diff
- schedule {
-   name: "my-job"
-   agent: "my-agent"
-   cron: "0 0 * * * *"
-+
-+  # Nebenlaeufigkeitsgrenze hinzufuegen
-+  max_concurrent: 2
-+
-+  # AgentPin fuer Identitaetsverifizierung hinzufuegen
-+  agent_pin_jwt: "${AGENT_PIN_JWT}"
-+
-+  policy {
-+    require_agent_pin: true
-+  }
- }
-```
-
-Konfiguration aktualisieren:
-
-```diff
- [scheduler]
- tick_interval_seconds = 1
-+ max_jitter_seconds = 30
-+ default_max_retries = 3
-+ shutdown_timeout_seconds = 60
-```
-
-Keine API-Breaking-Changes. Alle v0.9.0-Auftraege funktionieren weiterhin.

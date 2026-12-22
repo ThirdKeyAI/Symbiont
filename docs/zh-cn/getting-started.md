@@ -564,7 +564,7 @@ cd crates/runtime && cargo run --example context_example
 | `orga-adaptive` | 高级推理原语 | 否 |
 | `cron` | 持久化 cron 调度 | 否 |
 | `cli-executor` | 受治理的 AI CLI 子进程（Claude Code 等）—— 模式 B | 是 |
-| `native-sandbox` | 原生进程沙箱 | 否 |
+| `native-sandbox` | 为本地调试直接在主机上运行工具。不提供任何隔离，且仅能在调试构建中编译；如需隔离的原生工作进程，请使用 [Landlock](/landlock-development/) | 否 |
 | `metrics` | OpenTelemetry 指标/追踪 | 否 |
 | `mcp-client` | 基于 MCP、通过 stdio 的 ToolClad 工具执行（经 SchemaPin 验证） | No |
 | `toolclad-browser` | 浏览器（CDP）ToolClad 后端 — 仅为占位接口，在 CDP 后端就绪前会明确返回错误 | No |

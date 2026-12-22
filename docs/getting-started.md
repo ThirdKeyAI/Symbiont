@@ -98,6 +98,9 @@ to your shell profile to keep it.
 **Manual download:**
 Download a specific version from [GitHub Releases](https://github.com/ThirdKeyAI/Symbiont/releases).
 Archives are available for Linux x86_64/ARM64, macOS ARM64 and Windows x86_64.
+The Linux x86_64 binary is built on Ubuntu 22.04, and publication fails if it
+requires a glibc newer than 2.35, so it runs on distributions with glibc 2.35 or
+later.
 The shell installer supports the Linux and macOS targets; use the ZIP archive on Windows.
 Follow [release verification](release-verification.md) to check the signed checksum
 manifest, source commit and archive before adding the binary to `PATH`.
@@ -659,7 +662,7 @@ cd crates/runtime && cargo run --example context_example
 | `orga-adaptive` | Advanced reasoning primitives | No |
 | `cron` | Persistent cron scheduling | **Yes** |
 | `cli-executor` | Governed AI CLI subprocesses — Mode B | **Yes** |
-| `native-sandbox` | Native process sandboxing | No |
+| `native-sandbox` | Runs tools directly on the host for local debugging. Provides no isolation and compiles only in debug builds; for isolated native workers use [Landlock](landlock-development.md) | No |
 | `metrics` | OpenTelemetry metrics/tracing | No |
 | `session` | Experimental multiparty session-type protocol monitor | No |
 | `mcp-client` | MCP-backed ToolClad tool execution over stdio (SchemaPin-verified) | No — always on in `symbi` |

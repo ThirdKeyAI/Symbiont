@@ -106,5 +106,17 @@ Verify the exact non-yanked crate versions and archive checksums. New packages m
 | `symbi-channel-adapter` | 0.1.7 |
 | `symbi-invis-strip` | 0.3.0 |
 
-See [release validation](release-3.0-validation.md) for the tests and their limits,
+## Publication gates
+
+The exact public `main` commit must pass the Test workflow, Linux Landlock
+qualification and the Docker build before it is tagged. The Linux x86_64 binary
+is built on Ubuntu 22.04 and rejected if it requires a glibc newer than 2.35. A
+separate Ubuntu 24.04 job downloads that exact archive and runs the containment
+suites against it without rebuilding. Publication depends on that job; failed or
+incomplete reports block it, and evidence from an earlier release cannot
+substitute. The resulting signed evidence is attached to the release; see
+[containment evidence](containment-evidence.md#verify-release-evidence) to
+verify it.
+
+See [containment evidence](containment-evidence.md) for the tests and their limits,
 and [migration](migration-2.0.md) before upgrading an existing deployment.

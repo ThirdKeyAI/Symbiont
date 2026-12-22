@@ -287,21 +287,15 @@ git push origin feature/descriptive-name
 - Update related documentation
 
 **Documentation Structure:**
-```markdown
----
-layout: default
-title: Page Title
-nav_order: N
-description: "Brief page description"
----
 
+Pages are Markdown files under `docs/`, built with zensical. Start each page with
+a single `#` heading; no front matter is needed. Add new English pages to the
+`nav` list in `zensical.toml`.
+
+```markdown
 # Page Title
 
 Brief introduction paragraph.
-
-
-
----
 
 ## Content sections...
 ```

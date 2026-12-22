@@ -569,7 +569,7 @@ cd crates/runtime && cargo run --example context_example
 | `orga-adaptive` | Primitivas de raciocínio avançado | Não |
 | `cron` | Agendamento cron persistente | Não |
 | `cli-executor` | Subprocessos de CLI de IA governados (Claude Code etc.) — Modo B | **Sim** |
-| `native-sandbox` | Sandboxing nativo de processos | Não |
+| `native-sandbox` | Executa ferramentas diretamente no host para depuração local. Não oferece isolamento e só compila em builds de depuração; para workers nativos isolados use o [Landlock](/landlock-development/) | Não |
 | `metrics` | Métricas/rastreamento OpenTelemetry | Não |
 | `mcp-client` | Execução de ferramentas ToolClad baseada em MCP via stdio (verificado via SchemaPin) | No |
 | `toolclad-browser` | Backend ToolClad de navegador (CDP) — apenas esqueleto de implementação; retorna um erro explícito até que o backend CDP esteja disponível | No |
