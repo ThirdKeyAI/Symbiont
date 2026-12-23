@@ -158,11 +158,7 @@ agent complex_agent(
 
     // Complex types
     data: Array<Record>,
-    config: Map<String, Value>,
-
-    // Security-aware types
-    sensitive_data: EncryptedData<PersonalInfo>,
-    credentials: SecureString
+    config: Map<String, Value>
 ) -> ProcessingResult {
     // Implementation
 }
@@ -279,30 +275,12 @@ let config: Map<String, String> = {
 let unique_ids: Set<String> = {"id1", "id2", "id3"};
 ```
 
-### 安全感知类型
-
-```rust
-// Encrypted types
-let secret: EncryptedString = encrypt("sensitive_data", key);
-let secure_number: Encrypted<int> = encrypt(42, key);
-
-// Private data with differential privacy
-let private_data: PrivateData<float> = PrivateData::new(value, epsilon=1.0);
-
-// Verifiable results with zero-knowledge proofs
-let verified_result: VerifiableResult<Analysis> = VerifiableResult {
-    value: analysis,
-    proof: generate_proof(analysis),
-    signature: sign(analysis)
-};
-```
-
 ### 自定义类型
 
 ```rust
 // Type aliases
 type UserId = String;
-type EncryptedPersonalInfo = EncryptedData<PersonalInfo>;
+type UserIds = Array<UserId>;
 ```
 
 > **计划功能** — `struct` 和 `enum` 定义计划在未来版本中提供。目前仅支持 `type` 别名。
@@ -311,7 +289,7 @@ type EncryptedPersonalInfo = EncryptedData<PersonalInfo>;
 > // Struct definitions (planned)
 > struct PersonalInfo {
 >     name: String,
->     email: EncryptedString,
+>     email: String,
 >     phone: Optional<String>,
 >     birth_date: Date
 > }
@@ -356,120 +334,21 @@ Firecracker 或托管执行要求。
 
 ## 内置函数
 
-### 数据处理
+DSL 提供以下内置函数：
 
-```rust
-// Validation functions
-if (validate_input(data)) {
-    // Process valid data
-}
+| 分组 | 函数 |
+|------|------|
+| 值 | `print`、`len`、`upper`、`lower`、`format`、`parse_json` |
+| 模型调用与推理模式 | `reason`、`llm_call`、`tool_call`、`chain`、`debate`、`map_reduce`、`director` |
+| 智能体间 | `ask`、`send_to`、`delegate`、`spawn_agent`、`parallel`、`race` |
 
-// Data transformation
-let cleaned_data = sanitize(raw_data);
-let normalized = normalize(cleaned_data);
-```
-
-### 加密操作
-
-```rust
-// Encryption/Decryption
-let encrypted = encrypt(plaintext, public_key);
-let decrypted = decrypt(ciphertext, private_key);
-
-// Digital signatures
-let signature = sign(message, private_key);
-let valid = verify(message, signature, public_key);
-
-// Zero-knowledge proofs
-let proof = prove(statement);
-let verified = verify_proof(proof, public_statement);
-```
-
-### 审计和日志记录
-
-```rust
-// Audit logging
-audit_log("operation_started", {
-    "operation": "data_processing",
-    "user": user.id,
-    "timestamp": now()
-});
-
-// Security events
-security_event("policy_violation", {
-    "policy": "data_access",
-    "user": user.id,
-    "resource": resource.id
-});
-```
+[REPL 指南](/repl-guide#built-in-functions) 提供了值函数的示例。
 
 ---
 
 ## 智能体间通信
 
-### 直接消息传递
-
-```rust
-agent coordinator(task: Task) -> Result {
-    with communication = "secure" {
-        // Send task to specialized agent
-        let result = agent security_analyzer.analyze(task);
-
-        if (result.safe) {
-            let processed = agent data_processor.process(task);
-            return processed;
-        } else {
-            return reject("Security check failed");
-        }
-    }
-}
-```
-
-### 发布-订阅模式
-
-```rust
-agent event_publisher(event: Event) -> Confirmation {
-    with communication = "broadcast" {
-        // Broadcast event to all subscribers
-        broadcast(EventNotification {
-            type: event.type,
-            data: event.data,
-            timestamp: now()
-        });
-
-        return Confirmation { sent: true };
-    }
-}
-
-agent event_subscriber() -> Void {
-    with communication = "subscribe" {
-        // Subscribe to specific events
-        let events = subscribe(EventNotification);
-
-        for event in events {
-            process_event(event);
-        }
-    }
-}
-```
-
-### 安全通信
-
-```rust
-agent secure_collaborator(request: SecureRequest) -> SecureResponse {
-    with
-        communication = "encrypted",
-        authentication = "mutual_tls"
-    {
-        // Establish secure channel
-        let channel = establish_secure_channel(request.source);
-
-        // Send encrypted response
-        let response = process_request(request);
-        return encrypt_response(response, channel.key);
-    }
-}
-```
+智能体通过 `ask`、`send_to`、`delegate`、`parallel` 和 `race` 相互通信。每次调用都会经过通信策略门，任何规则未允许的通信都会被拒绝。消息经过签名，但不加密。参见 [Communication Policy Gate](/runtime-architecture#communication-policy-gate)。
 
 ---
 
@@ -576,10 +455,7 @@ agent api_integrator(request: APIRequest) -> APIResponse {
         audit: all_api_calls with response_codes
     }
 
-    with
-        timeout = 30.seconds,
-        retry_policy = "exponential_backoff"
-    {
+    with timeout = 30.seconds {
         let response = call_external_api(request);
         return transform_response(response);
     }
@@ -646,12 +522,7 @@ agent medical_analyzer(patient_data: EncryptedPatientRecord) -> MedicalInsights 
         ]
     }
 
-    with
-        memory = "encrypted",
-        privacy = "differential",
-        security = "high",
-        requires = "medical_clearance"
-    {
+    with sandbox = "firecracker" {
         try {
             let decrypted = decrypt(patient_data, medical_key);
             let anonymized = anonymize_data(decrypted);
@@ -689,11 +560,7 @@ agent fraud_detector(transaction: Transaction) -> FraudAssessment {
         audit: all_decisions with reasoning
     }
 
-    with
-        memory = "ephemeral",
-        timeout = 500.milliseconds,
-        priority = "high"
-    {
+    with timeout = 5.seconds {
         let risk_score = calculate_risk(transaction);
         let historical_pattern = analyze_pattern(transaction.account_id);
 
