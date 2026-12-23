@@ -334,56 +334,24 @@ type EncryptedPersonalInfo = EncryptedData<PersonalInfo>;
 
 ## 実行コンテキスト
 
-`with`句でエージェントの実行方法を設定します：
+`with` 句は、エージェント本体の実行方法を設定します。ランタイムが強制する属性は次の 2 つです。
 
-### メモリ管理
-
-```rust
-agent persistent_agent(data: DataSet) -> Result {
-    with memory = "persistent", storage = "encrypted" {
-        // Agent state persists across sessions
-        store_knowledge(data);
-        return process_with_history(data);
-    }
-}
-
-agent ephemeral_agent(query: String) -> Answer {
-    with memory = "ephemeral", cleanup = "immediate" {
-        // Agent state is discarded after execution
-        return quick_answer(query);
-    }
-}
-```
-
-### プライバシー設定
-
-```rust
-agent privacy_preserving_agent(sensitive_data: PersonalInfo) -> Statistics {
-    with privacy = "differential", epsilon = 1.0 {
-        // Add differential privacy noise
-        let noisy_stats = compute_statistics(sensitive_data);
-        return add_privacy_noise(noisy_stats, epsilon);
-    }
-}
-```
+| 属性 | 値 | 効果 |
+|------|----|------|
+| `sandbox` | `docker` (`tier1`)、`gvisor` (`tier2`)、`firecracker` (`tier3`)、`landlock`、`e2b` | エージェントのコマンドに使う分離バックエンドを選択します。`e2b` は解析されますが、現在は利用できません。 |
+| `timeout` | `30.seconds`、`5.minutes`、`1.hours`、`"90s"`、または秒数 | エージェントの実行とサンドボックス内のコマンドの時間を制限します。1 秒から 1 日の範囲で指定します。 |
 
 <a id="security-configuration"></a>
 
-### セキュリティ設定
-
 ```rust
 agent high_security_agent(classified_data: ClassifiedInfo) -> Report {
-    with
-        security = "maximum",
-        sandbox = "firecracker",
-        encryption = "homomorphic",
-        requires = "top_secret_clearance"
-    {
-        // High-security processing
+    with sandbox = "firecracker", timeout = 5.minutes {
         return process_classified(classified_data);
     }
 }
 ```
+
+`security = "maximum"` などその他の属性は解析済み AST に保持されますが、何も強制せず、会話型実行では拒否されます。1 つの `with` ブロックで同じ属性を 2 回指定すること、または 1 つのエージェントの 2 つのブロックで異なるサンドボックスを選ぶことはエラーになります。
 
 オプションの Linux ネイティブバックエンドには `sandbox = "landlock"` を使用します。
 HTTP 登録エージェントとスケジュール済みエージェントは明示的に指定する必要があります。

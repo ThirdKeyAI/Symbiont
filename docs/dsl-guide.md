@@ -333,54 +333,28 @@ type EncryptedPersonalInfo = EncryptedData<PersonalInfo>;
 
 ## Execution Context
 
-Configure how your agent executes with the `with` clause:
+The `with` clause sets how an agent body executes. The runtime enforces two
+attributes:
 
-### Memory Management
+| Attribute | Values | Effect |
+|-----------|--------|--------|
+| `sandbox` | `docker` (`tier1`), `gvisor` (`tier2`), `firecracker` (`tier3`), `landlock`, `e2b` | Selects the isolation backend for the agent's commands. `e2b` parses but is currently unavailable. |
+| `timeout` | `30.seconds`, `5.minutes`, `1.hours`, `"90s"`, or bare seconds | Bounds the agent's run and its sandboxed commands. Must be between 1 second and 1 day. |
 
-```rust
-agent persistent_agent(data: DataSet) -> Result {
-    with memory = "persistent", storage = "encrypted" {
-        // Agent state persists across sessions
-        store_knowledge(data);
-        return process_with_history(data);
-    }
-}
-
-agent ephemeral_agent(query: String) -> Answer {
-    with memory = "ephemeral", cleanup = "immediate" {
-        // Agent state is discarded after execution
-        return quick_answer(query);
-    }
-}
-```
-
-### Privacy Settings
-
-```rust
-agent privacy_preserving_agent(sensitive_data: PersonalInfo) -> Statistics {
-    with privacy = "differential", epsilon = 1.0 {
-        // Add differential privacy noise
-        let noisy_stats = compute_statistics(sensitive_data);
-        return add_privacy_noise(noisy_stats, epsilon);
-    }
-}
-```
-
-### Security Configuration
+<a id="security-configuration"></a>
 
 ```rust
 agent high_security_agent(classified_data: ClassifiedInfo) -> Report {
-    with 
-        security = "maximum",
-        sandbox = "firecracker",
-        encryption = "homomorphic",
-        requires = "top_secret_clearance"
-    {
-        // High-security processing
+    with sandbox = "firecracker", timeout = 5.minutes {
         return process_classified(classified_data);
     }
 }
 ```
+
+Other attributes, such as `security = "maximum"`, are kept in the parsed AST,
+but nothing enforces them, and conversational execution rejects them. Naming
+the same attribute twice in one `with` block, or choosing different sandboxes
+in two blocks of one agent, is an error.
 
 Use `sandbox = "landlock"` for the optional native Linux backend. Registered HTTP
 and scheduled agents must name it explicitly. Landlock is a separate admission

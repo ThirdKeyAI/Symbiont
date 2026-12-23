@@ -329,56 +329,24 @@ type EncryptedPersonalInfo = EncryptedData<PersonalInfo>;
 
 ## 执行上下文
 
-使用 `with` 子句配置智能体的执行方式：
+`with` 子句设置智能体主体的执行方式。运行时强制执行两个属性：
 
-### 内存管理
-
-```rust
-agent persistent_agent(data: DataSet) -> Result {
-    with memory = "persistent", storage = "encrypted" {
-        // Agent state persists across sessions
-        store_knowledge(data);
-        return process_with_history(data);
-    }
-}
-
-agent ephemeral_agent(query: String) -> Answer {
-    with memory = "ephemeral", cleanup = "immediate" {
-        // Agent state is discarded after execution
-        return quick_answer(query);
-    }
-}
-```
-
-### 隐私设置
-
-```rust
-agent privacy_preserving_agent(sensitive_data: PersonalInfo) -> Statistics {
-    with privacy = "differential", epsilon = 1.0 {
-        // Add differential privacy noise
-        let noisy_stats = compute_statistics(sensitive_data);
-        return add_privacy_noise(noisy_stats, epsilon);
-    }
-}
-```
+| 属性 | 取值 | 作用 |
+|------|------|------|
+| `sandbox` | `docker` (`tier1`)、`gvisor` (`tier2`)、`firecracker` (`tier3`)、`landlock`、`e2b` | 为智能体的命令选择隔离后端。`e2b` 可以解析，但目前不可用。 |
+| `timeout` | `30.seconds`、`5.minutes`、`1.hours`、`"90s"` 或秒数 | 限制智能体的运行及其沙箱命令的时长。必须在 1 秒到 1 天之间。 |
 
 <a id="security-configuration"></a>
 
-### 安全配置
-
 ```rust
 agent high_security_agent(classified_data: ClassifiedInfo) -> Report {
-    with
-        security = "maximum",
-        sandbox = "firecracker",
-        encryption = "homomorphic",
-        requires = "top_secret_clearance"
-    {
-        // High-security processing
+    with sandbox = "firecracker", timeout = 5.minutes {
         return process_classified(classified_data);
     }
 }
 ```
+
+其他属性（例如 `security = "maximum"`）会保留在解析后的 AST 中，但不会被强制执行，对话式执行会拒绝它们。在同一个 `with` 块中重复同一属性，或在同一智能体的两个块中选择不同的沙箱，都会报错。
 
 可选的 Linux 原生后端使用 `sandbox = "landlock"`。通过 HTTP 注册的智能体和
 计划智能体必须明确指定它。Landlock 是独立的准入分支，不满足 Docker、gVisor、

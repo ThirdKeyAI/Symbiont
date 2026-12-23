@@ -44,6 +44,10 @@ jobs:
             zensical build -f "zensical.$lang.toml"
             echo "::endgroup::"
           done
+      # The theme points every page's hreflang tags at the language home
+      # pages. Needs all builds done, since it links only translations that exist.
+      - name: Point hreflang alternates at each page's translations
+        run: python3 .github/scripts/hreflang.py site
       - name: Verify each language has its own search index
         run: |
           python3 - <<'CHECK'

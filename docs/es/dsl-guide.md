@@ -339,54 +339,28 @@ type EncryptedPersonalInfo = EncryptedData<PersonalInfo>;
 
 ## Contexto de ejecucion
 
-Configura como se ejecuta tu agente con la clausula `with`:
+La clausula `with` define como se ejecuta el cuerpo de un agente. El runtime
+aplica dos atributos:
 
-### Gestion de memoria
+| Atributo | Valores | Efecto |
+|----------|---------|--------|
+| `sandbox` | `docker` (`tier1`), `gvisor` (`tier2`), `firecracker` (`tier3`), `landlock`, `e2b` | Selecciona el backend de aislamiento para los comandos del agente. `e2b` se analiza, pero no esta disponible actualmente. |
+| `timeout` | `30.seconds`, `5.minutes`, `1.hours`, `"90s"` o segundos como numero | Limita la ejecucion del agente y sus comandos en sandbox. Debe estar entre 1 segundo y 1 dia. |
 
-```rust
-agent persistent_agent(data: DataSet) -> Result {
-    with memory = "persistent", storage = "encrypted" {
-        // Agent state persists across sessions
-        store_knowledge(data);
-        return process_with_history(data);
-    }
-}
-
-agent ephemeral_agent(query: String) -> Answer {
-    with memory = "ephemeral", cleanup = "immediate" {
-        // Agent state is discarded after execution
-        return quick_answer(query);
-    }
-}
-```
-
-### Configuracion de privacidad
-
-```rust
-agent privacy_preserving_agent(sensitive_data: PersonalInfo) -> Statistics {
-    with privacy = "differential", epsilon = 1.0 {
-        // Add differential privacy noise
-        let noisy_stats = compute_statistics(sensitive_data);
-        return add_privacy_noise(noisy_stats, epsilon);
-    }
-}
-```
-
-### Configuracion de seguridad
+<a id="security-configuration"></a>
 
 ```rust
 agent high_security_agent(classified_data: ClassifiedInfo) -> Report {
-    with
-        security = "maximum",
-        sandbox = "firecracker",
-        encryption = "homomorphic",
-        requires = "top_secret_clearance"
-    {
-        // High-security processing
+    with sandbox = "firecracker", timeout = 5.minutes {
         return process_classified(classified_data);
     }
 }
 ```
+
+Otros atributos, como `security = "maximum"`, se conservan en el AST analizado,
+pero nada los aplica, y la ejecucion conversacional los rechaza. Repetir el mismo
+atributo en un bloque `with`, o elegir sandboxes distintos en dos bloques de un
+mismo agente, es un error.
 
 Use `sandbox = "landlock"` para el backend nativo opcional de Linux. Los agentes
 registrados por HTTP y los programados deben nombrarlo explicitamente. Landlock

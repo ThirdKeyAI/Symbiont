@@ -493,7 +493,8 @@ impl DefaultCommunicationBus {
             })
     }
 
-    /// Generate a proper nonce for encryption
+    /// Generate a random per-message nonce. It is signed with the payload so
+    /// two messages with the same body still differ.
     fn generate_nonce() -> Vec<u8> {
         use aes_gcm::{aead::AeadCore, Aes256Gcm};
         let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
@@ -834,10 +835,12 @@ impl CommunicationBus for DefaultCommunicationBus {
     ) -> SecureMessage {
         let nonce = Self::generate_nonce();
 
+        // The payload is signed, not encrypted: label it as plaintext so no
+        // reader takes the bytes for ciphertext.
         let payload = EncryptedPayload {
             data: payload_data,
             nonce,
-            encryption_algorithm: EncryptionAlgorithm::Aes256Gcm,
+            encryption_algorithm: EncryptionAlgorithm::None,
         };
 
         // Sign the payload data concatenated with the nonce
@@ -1015,7 +1018,7 @@ mod tests {
             payload: EncryptedPayload {
                 data,
                 nonce,
-                encryption_algorithm: EncryptionAlgorithm::Aes256Gcm,
+                encryption_algorithm: EncryptionAlgorithm::None,
             },
             signature: MessageSignature {
                 signature: signature.to_bytes().to_vec(),
@@ -1081,6 +1084,11 @@ mod tests {
         let messages = bus.receive_messages(recipient).await.unwrap();
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].sender, sender);
+        // Signed, not encrypted: the label must not claim ciphertext.
+        assert_eq!(
+            messages[0].payload.encryption_algorithm,
+            EncryptionAlgorithm::None
+        );
     }
 
     #[tokio::test]
