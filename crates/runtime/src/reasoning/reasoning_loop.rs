@@ -1433,6 +1433,56 @@ format = "text"
     }
 
     #[tokio::test]
+    async fn loop_config_model_reaches_every_inference_call() {
+        struct ModelProbe(std::sync::Mutex<Vec<Option<String>>>);
+        #[async_trait::async_trait]
+        impl InferenceProvider for ModelProbe {
+            async fn complete(
+                &self,
+                _: &Conversation,
+                options: &InferenceOptions,
+            ) -> Result<InferenceResponse, InferenceError> {
+                self.0.lock().unwrap().push(options.model.clone());
+                Ok(InferenceResponse {
+                    content: "done".into(),
+                    tool_calls: vec![],
+                    finish_reason: FinishReason::Stop,
+                    usage: Usage::default(),
+                    model: "probe".into(),
+                })
+            }
+            fn provider_name(&self) -> &str {
+                "probe"
+            }
+            fn default_model(&self) -> &str {
+                "probe-default"
+            }
+            fn supports_native_tools(&self) -> bool {
+                true
+            }
+            fn supports_structured_output(&self) -> bool {
+                true
+            }
+        }
+
+        let probe = Arc::new(ModelProbe(Default::default()));
+        let mut conv = Conversation::with_system("s");
+        conv.push(ConversationMessage::user("u"));
+        let config = LoopConfig {
+            model: Some("claude-haiku-5-5".into()),
+            ..Default::default()
+        };
+        make_runner(probe.clone())
+            .run(AgentId::new(), conv, config)
+            .await;
+        let seen = probe.0.lock().unwrap();
+        assert!(!seen.is_empty());
+        assert!(seen
+            .iter()
+            .all(|m| m.as_deref() == Some("claude-haiku-5-5")));
+    }
+
+    #[tokio::test]
     async fn test_simple_text_response_terminates() {
         let provider = Arc::new(MockProvider::new(vec![InferenceResponse {
             content: "The answer is 42.".into(),

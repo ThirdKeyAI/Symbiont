@@ -71,15 +71,15 @@ ignore = [
     "RUSTSEC-2024-0436",  # `paste` unmaintained — pervasive proc-macro helper, no fix yet
     "RUSTSEC-2024-0370",  # `proc-macro-error` unmaintained — see RUSTSEC-2024-0436 for status
 
-    # `rsa` Marvin Attack (CVE-2023-49092) — non-constant-time RSA may leak
-    # private-key bits to a network attacker who can measure timing. Pulled
-    # in transitively via `jsonwebtoken 10.3.0`. No fixed `rsa` crate
-    # version exists yet. Mitigated at runtime: the JWT verifier enforces
-    # an algorithm allowlist that refuses RS/PS algorithms — see
-    # crates/runtime/src/http_input/webhook_verify.rs. Revisit when the
-    # upstream `rsa` crate publishes a constant-time fix, or when we move
-    # off `jsonwebtoken` entirely.
-    { id = "RUSTSEC-2023-0071", reason = "Mitigated at runtime: JWT verifier algorithm allowlist refuses RS/PS algorithms (see crates/runtime/src/http_input/webhook_verify.rs). No fixed `rsa` crate version exists yet." },
+    # "Unmaintained" notices added 2026-12. None is a vulnerability.
+    "RUSTSEC-2026-0543",  # `chrono` — required by arrow, cedar-policy, agentpin and others; no replacement they accept
+    "RUSTSEC-2026-0555",  # `chrono-tz` — follows chrono
+    "RUSTSEC-2026-0441",  # `pin-utils` — via futures-util and the AWS SDK
+    "RUSTSEC-2026-0542",  # `humantime` — also required by lance and object_store, so dropping our direct use would not remove it
+    "RUSTSEC-2024-0449",  # `unsafe-libyaml` — via serde_yaml (policy files, file secrets backend); revisit with a YAML parser change
+    "RUSTSEC-2026-0371",  # `zbus_names` — via keyring 2 (optional `keychain` feature); keyring 4 changes the credential-store backends
+    "RUSTSEC-2026-0370",  # `zvariant` — see RUSTSEC-2026-0371
+    "RUSTSEC-2026-0372",  # `zvariant_derive` — see RUSTSEC-2026-0371
 ]
 
 [sources]

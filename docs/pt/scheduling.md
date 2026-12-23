@@ -952,37 +952,3 @@ Ou programaticamente via API HTTP do runtime — veja [Referência da API](/api-
 2. Reduza iterações do heartbeat: Diminua `max_iterations`
 3. Monitore o tamanho do contexto: Revise a verbosidade da saída do agente
 4. Habilite arquivamento de contexto: Configure políticas de retenção
-
-## Migração do v0.9.0
-
-A versão v1.0.0 adiciona recursos de robustez para produção. Atualize suas definições de tarefa:
-
-```diff
- schedule {
-   name: "my-job"
-   agent: "my-agent"
-   cron: "0 0 * * * *"
-+
-+  # Adicionar limite de concorrência
-+  max_concurrent: 2
-+
-+  # Adicionar AgentPin para verificação de identidade
-+  agent_pin_jwt: "${AGENT_PIN_JWT}"
-+
-+  policy {
-+    require_agent_pin: true
-+  }
- }
-```
-
-Atualize a configuração:
-
-```diff
- [scheduler]
- tick_interval_seconds = 1
-+ max_jitter_seconds = 30
-+ default_max_retries = 3
-+ shutdown_timeout_seconds = 60
-```
-
-Sem alterações de API que quebrem compatibilidade. Todas as tarefas da v0.9.0 continuam funcionando.

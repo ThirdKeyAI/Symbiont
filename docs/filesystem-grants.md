@@ -200,6 +200,31 @@ limits, existing-output refusal and input-symlink refusal. It inspects actual
 mounts and verifies signed journals. Focused broker tests additionally exercise
 snapshot stability, hard links, FIFOs and competing output publication.
 
+The file, source-broker and Git-source drivers also accept `--gvisor` to select
+Symbiont's gVisor wrapper instead of the default Docker profile. `--gvisor`,
+`--landlock` and `--firecracker-binary` are mutually exclusive:
+
+```sh
+python3 scripts/test-filesystem-grants.py --gvisor \
+  --runsc-binary "$VERIFIED_RUNSC_BINARY" --binary "$VERIFIED_SYMBI_BINARY" \
+  --image "$VERIFIED_FIXTURE_REFERENCE_WITH_DIGEST" --report "$NEW_FILE_REPORT"
+```
+
+Stage the verified runtime binary, the complete installed gVisor distribution
+(including any adjacent `gvisor-bin/` sidecars; see the
+[upstream installation guide](https://gvisor.dev/docs/user_guide/install/)) and a
+cached fixture image containing Python and Git. The drivers neither pull images
+nor configure the daemon, and Docker must register the same absolute `runsc`
+path; changing only Docker's default runtime is not equivalent. Reports bind the
+runsc file hash, registered path and sidecar inventory, reject workers observed
+under any other runtime, and recheck those artifacts at each case's cleanup
+checkpoint and at completion. A shortened `--case` run is diagnostic only.
+`python3 scripts/test_container_fixture_profile.py -v` checks the configuration
+and selector logic without running Docker or runsc. These drivers do not
+establish managed-CLI socket compatibility, a complete escape suite or
+resistance after daemon or host compromise. Fixture directories contain
+synthetic private signing keys; publish only reviewed reports and sanitized logs.
+
 `scripts/test-mcp-filesystem.py` exercises the shipping CLI with a signed MCP
 schema, actual Docker mounts, protected journals and a local scripted provider.
 It checks useful file work, snapshot stability, absent declarations, failed

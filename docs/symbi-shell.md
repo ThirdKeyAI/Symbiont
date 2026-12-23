@@ -26,7 +26,7 @@ symbi shell --resume <id>      # reopen a session by UUID
 
 ## Layout
 
-The [containment branch guide](containment-branch-guide.md#tui-a-separate-complete-review) describes the new approval workflow. Local orchestrator and fleet turns now require protected audit, and file/command tools use the selected container boundary. Configure explicit workspace mounts as described in [governed shell workspace](shell-containment.md). Other runtime and canonical DSL paths remain in progress.
+The [containment operator guide](containment-branch-guide.md#tui-a-separate-complete-review) describes the approval workflow. Local orchestrator and fleet turns require protected audit, and file/command tools use the selected container boundary. Configure explicit workspace mounts as described in [governed shell workspace](shell-containment.md).
 
 The shell uses an inline viewport that shares the terminal with your existing scrollback. You'll see, top to bottom:
 
@@ -68,6 +68,67 @@ it receives the result; a timeout reports an unknown outcome. Connection changes
 discard old reviews and wait for any pending resolution. A configured local queue
 takes precedence over an attached runtime API. See [approval lifecycle](approval-lifecycle.md).
 
+## Agent orchestration
+
+The orchestrator (ORCH) answers requests in natural language and can delegate
+sub-tasks to a fleet of agents. It needs an inference provider key
+(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` or `OPENROUTER_API_KEY`). Without one the
+shell starts with ORCH disabled; fleet loading and `/` commands still work.
+
+### Fleet agents
+
+At startup the shell loads agents from `./agents`: TOML manifests with `name`,
+`description`, `system_prompt` and an optional `tools` list, and `.symbi` files
+parsed with the full DSL grammar. A `.symbi` agent's capabilities map to tools:
+`read` grants `read_file` and `search`, `write` grants `edit_file`, and `execute`
+grants `shell`. Unknown capabilities grant nothing. Agents that declare behavior
+blocks or other requirements conversational execution cannot enforce are refused
+with a diagnostic. Supported [inline effect policies](inline-policies.md) restrict
+normalized calls before approval.
+
+| Command | What it does |
+|---------|-------------|
+| `/agents list` | Show the loaded fleet. |
+| `/agents load <dir>` | Load additional agents from a directory. |
+| `/agents reload` | Re-scan `./agents`, drop invalid or missing definitions and clear cached agent threads. |
+| `@<name> <message>` | Talk to one agent in its own multi-turn thread. |
+| `/agent use <name>` | Send subsequent plain messages to that agent; the footer shows `→ @<name>`. |
+| `/agent clear [name]` | Return to ORCH, or clear the named agent's thread. `/agent use orchestrator` also returns to ORCH. |
+| `/agent status` | Show the current addressee. |
+
+Direct messages pass through the same communication policy gate as ORCH
+delegation and are audited. Only ORCH can delegate; `delegate` is never granted
+to a fleet agent.
+
+### Tools and policy
+
+The governed tools are `read_file` and `search` (read-only), `edit_file` and
+`save_artifact` (writes), and `shell`. A fleet agent can call only the tools in
+its manifest `tools` list or mapped from its capabilities, and every call by ORCH
+or a fleet agent must also be permitted by `policies/shell/orchestrator.cedar`,
+which is evaluated deny-by-default. `symbi init` does not create this file. If it
+is missing or fails to load, every tool call is denied and the startup notices
+say so; ORCH can still converse.
+
+Keep shell grants under `policies/shell/`. The legacy flat
+`policies/orchestrator.cedar` is used when the scoped file is absent, but flat
+`policies/*.cedar` files are also loaded by `symbi run`, `symbi up` and the HTTP
+input server, so a `permit` written there for the shell reaches every surface.
+
+- `edit_file`, `save_artifact` and `shell` calls are held for exact approval in
+  the Gate panel (see [reviewing held actions](#reviewing-held-actions)). A held
+  action not decided within 120 seconds is denied.
+- `shell` is off by default. `--allow-shell` permits it when the policy file has
+  loaded and runs each command inside the selected sandbox worker, still with
+  approval per call.
+- `--yes` (`-y`) skips conversational artifact confirmation only. It never
+  approves a write or command.
+
+Paths are relative to `/workspace`. Traversal, symlinks, multiple hard links and
+special files are refused, and the host project root is not mounted. See
+[governed shell workspace](shell-containment.md) for permissions, limits and
+audit.
+
 ## Command catalog
 
 Commands are grouped by purpose. Every command accepts `help` / `--help` / `-h` to print a short usage blurb without dispatching to the orchestrator.
@@ -100,7 +161,7 @@ Authoring commands write to disk only after validation passes. Constraint violat
 
 | Command | What it does |
 |---------|-------------|
-| `/agents` | List active agents. |
+| `/agents` | List active agents; see [agent orchestration](#agent-orchestration) for fleet commands. |
 | `/monitor [agent]` | Stream live status for the given agent (or all of them). |
 | `/logs [agent]` | Show recent logs. |
 | `/audit [filter]` | Show recent audit-trail entries; filter by agent, decision, or time range. |

@@ -1,8 +1,8 @@
 # Managed CLI containment
 
 For reproducible broker, audit and network checks against a pinned shipping
-binary, see [containment evidence](containment-evidence.md), including the
-recorded 2.0.1 results and their limits.
+binary, see [containment evidence](containment-evidence.md), including the signed
+evidence published with each release and its limits.
 
 Agents with `metadata { executor = "claude_code" }` run Claude Code in the
 project-selected Landlock, Docker, gVisor or Firecracker worker. Landlock uses a private tmpfs, private loopback network namespace and two inherited connected broker capabilities; see [Linux development](landlock-development.md). Containers receive scratch
@@ -205,7 +205,7 @@ implemented. Governed workers using one supervisor state directory share
 their tool workers. Size the pool for this overlap; a session occupying the only
 slot cannot start another worker and receives an explicit refusal. Unsupported
 scheduling transports, public browser execution and additional VM input/output capabilities remain separate
-work. See the [branch guide](containment-branch-guide.md) for route scope and
+work. See the [containment operator guide](containment-branch-guide.md) for route scope and
 operator deployment assumptions.
 Docker validation does not establish gVisor socket compatibility.
 

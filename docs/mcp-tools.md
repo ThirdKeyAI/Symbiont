@@ -157,6 +157,54 @@ scoped form for anything tool-specific — see
 full list of which entry points actually run MCP-backed tools. The `symbi up`
 chat coordinator is not one of them.
 
+## Blob task handoffs
+
+[Blob](https://blob.locker/) keeps encrypted files and pinned checkpoints between
+agents. With Blob 0.2.0 or later, run in your project:
+
+```sh
+blob daemon start
+blob connect symbiont --scope projects/demo:rw --scope checkpoints/demo:rw
+symbi tools validate
+```
+
+This writes the registry and five ToolClad manifests. Review their policy and
+approval requirements before running an agent. Existing manifests are preserved.
+The `[servers.blob.blob]` configuration selects a fixed runtime-owned connection
+to a same-user local daemon. The runtime freezes the endpoint and scoped token
+before Cedar authorization, verifies the advertised SchemaPin schema, and sends
+only the authorized storage call. No daemon credential, locker mount or host
+process is given to a sandbox worker. Verification cannot be disabled for this path.
+
+Use `blob_put` with inline content, then `blob_checkpoint` with exact artifact
+versions and `auto_context: false`. Supply repository context explicitly. A
+second authorized agent resumes the checkpoint and reads its pinned artifacts.
+The runtime adds its protected run UUID to checkpoints and daemon activity;
+correlate `blob log --run-id UUID` with the verified Symbiont journal.
+
+For CI, `blob connect symbiont --token-env BLOB_CI_TOKEN` records the name of an
+operator-supplied environment variable. The normal connector instead references
+a separate private token file for each project config. Neither mode places the
+token in the project config.
+The daemon must already be provisioned and started outside the worker.
+
+The broker exposes only Blob's five storage tools. It forbids `source`, `save_to`
+and filesystem grants; reads use ranges and bounded responses. Blob scopes and
+Symbiont policy both apply. Stored content remains untrusted. A failed or timed-out
+invocation stops the governed session with an unconfirmed outcome: reconcile
+saved state before retrying. The protected journal path currently requires Unix.
+
+For the real-daemon integration check, build Blob 0.2.0 or later and run:
+
+```sh
+BLOB_TEST_BINARY=/absolute/path/to/blob cargo test -p symbi-runtime \
+  --no-default-features --features mcp-client,cedar \
+  --test blob_broker -- --ignored --nocapture
+```
+
+The fixture uses temporary lockers and journals; it covers policy/scope denial,
+pinned reads, run correlation, rejected schema keys and revoked tokens.
+
 ## Fallback (no tools configured)
 
 If there is no `tools/` directory with manifests, the runner uses an honest

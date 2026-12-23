@@ -40,6 +40,26 @@ Nur erforderlich, wenn Sie ueber `cargo install` installieren oder das Repositor
 
 > **Hinweis:** Vektorsuche ist integriert. Symbi wird mit [LanceDB](https://lancedb.com/) als eingebetteter Vektordatenbank ausgeliefert -- kein externer Dienst erforderlich.
 
+<a id="platform-support"></a>
+
+### Plattformunterstützung
+
+Linux ist die Referenzplattform. Die Binärdateien für macOS und Windows werden für jedes Release kompiliert, die CI führt die Testsuiten einschließlich aller Sandbox-Tests jedoch nur unter Linux aus.
+
+| Fähigkeit | Linux | macOS (ARM64) |
+|-----------|-------|---------------|
+| `landlock` (native Worker) | Ja, mit Landlock ABI 6+ | Nein |
+| `tier1` (Docker) | Ja | Ja, mit laufendem Docker-Daemon |
+| `tier2` (gVisor) | Ja, mit `runsc` | Nein |
+| `tier3` (Firecracker) | Ja, mit `/dev/kvm` | Nein |
+| `tier0` (keine Sandbox, nur Entwicklung) | Ja | Ja |
+| [Quellabfragen](/source-queries), [Dateisystemfreigaben](/filesystem-grants) und [Wiederherstellung von Dateiveröffentlichungen](/file-publication-recovery) (Englisch) | Ja | Nein |
+| Profil `dev-agent` mit Landlock | Ja | Nein |
+
+**macOS.** Behalten Sie die Voreinstellung `tier1` bei: Agentenbefehle laufen dann über Docker in Linux-Containern. Eine native macOS-Sandbox gibt es nicht. Ein Projekt, das `landlock` wählt, wird von `symbi doctor` und bei der Validierung eines Befehls abgelehnt; es gibt keinen Rückfall auf uneingeschränkte Ausführung auf dem Host. Quellabfragen, Dateisystemfreigaben und die Wiederherstellung von Dateiveröffentlichungen benötigen einen Datei-Broker, den es nur unter Linux gibt, und stehen daher in keiner Stufe zur Verfügung. Richtlinienauswertung, Genehmigungen und Audit-Journale hängen nicht vom Sandbox-Backend ab und enthalten keinen Linux-spezifischen Code.
+
+**Windows.** Gesteuerte Ausführung wird nicht unterstützt. `symbi run`, registrierte HTTP-Agentenläufe, geplante Agentenläufe, Audit-Journale und die Container-Überwachung erfordern Unix.
+
 ---
 
 ## Installation
@@ -63,7 +83,7 @@ symbi --version
 
 Das Skript benötigt Bash, `curl` oder `wget`, `tar` sowie `sha256sum` oder `shasum`. Fehlende oder mehrdeutige Manifesteinträge und falsche Prüfsummen brechen die Installation ab.
 
-Der Repository-Installer prüft die SHA-256-Prüfsumme aus dem HTTPS-Release-Manifest vor dem Entpacken mit `sha256sum` oder `shasum`. Er installiert die neueste Version unter `~/.symbi/bin` und führt keine unabhängige Sigstore-Identitätsprüfung durch. Setzen Sie `SYMBI_INSTALL_DIR` für den `bash`-Prozess, um ein anderes Stammverzeichnis zu wählen. Für eine feste Version verwenden Sie einen manuellen Download.
+Der Repository-Installer prüft die SHA-256-Prüfsumme aus dem HTTPS-Release-Manifest vor dem Entpacken mit `sha256sum` oder `shasum`. Er installiert die neueste Version unter `~/.symbi/bin` und führt keine unabhängige Sigstore-Identitätsprüfung durch. Der Installer installiert nur die Binärdatei: Er ändert Ihr Shell-Profil nicht, legt keine Projektdateien an und erzeugt keine Tokens. Tragen Sie die `PATH`-Zeile oben in Ihr Shell-Profil ein, damit sie erhalten bleibt. Setzen Sie `SYMBI_INSTALL_DIR` für den `bash`-Prozess, um ein anderes Stammverzeichnis zu wählen. Für eine feste Version verwenden Sie einen manuellen Download.
 
 Manuelle Downloads unterstützen Linux x86_64/ARM64, macOS ARM64 und Windows x86_64. Verwenden Sie unter Windows das ZIP-Archiv. Folgen Sie der [Release-Verifizierung](release-verification.md), bevor Sie die Binärdatei in `PATH` aufnehmen.
 
@@ -145,9 +165,12 @@ docker run --rm symbi:latest mcp --help
 
 Zwei Dinge funktionieren offline, bevor Sie einen Modellanbieter konfigurieren. Beide zeigen, was Symbiont tatsaechlich tut — beginnen Sie hier.
 
+Die folgenden Befehle laufen in einem neuen temporaeren Verzeichnis, sodass nichts in das Verzeichnis geschrieben wird, in dem Sie begonnen haben; mit `cd -` kehren Sie zurueck.
+
 **Ein Tool definieren und im Trockenlauf pruefen.** Argumenttypen, Scope-Grenzen und Injection-Pruefungen werden erzwungen, bevor irgendetwas ausgefuehrt wird:
 
 ```bash
+cd "$(mktemp -d)"
 symbi tools init greet
 symbi tools validate
 symbi tools test greet --arg target=example
@@ -272,7 +295,10 @@ Der Befehl loest Agentennamen auf, indem er zuerst den direkten Pfad und dann da
 ```bash
 symbi run assistant -i 'Summarize this document'
 symbi run agents/recon.symbi -i '{"target": "10.0.1.5"}' --max-iterations 5
+symbi run assistant -i 'Summarize this document' --model claude-haiku-5-5
 ```
+
+`--model` waehlt das Modell fuer die Inferenzaufrufe des Laufs anstelle des konfigurierten Modells des Anbieters; das Lauf-Journal zeichnet die Wahl auf.
 
 Tool-Befehle, Parser, MCP und PTY-Ausfuehrung erfordern das ausgewaehlte
 Container-Backend, ein zwischengespeichertes Image mit den deklarierten
@@ -543,7 +569,7 @@ cd crates/runtime && cargo run --example context_example
 | `orga-adaptive` | Erweiterte Reasoning-Primitiven | Nein |
 | `cron` | Persistentes Cron-Scheduling | Nein |
 | `cli-executor` | Verwaltete KI-CLI-Subprozesse (Claude Code etc.) — Mode B | **Yes** |
-| `native-sandbox` | Native Prozess-Sandbox | Nein |
+| `native-sandbox` | Fuehrt Tools fuer lokales Debugging direkt auf dem Host aus. Bietet keine Isolation und kompiliert nur in Debug-Builds; fuer isolierte native Worker siehe [Landlock](/landlock-development/) | Nein |
 | `metrics` | OpenTelemetry Metriken/Tracing | Nein |
 | `mcp-client` | MCP-gestuetzte ToolClad-Tool-Ausfuehrung ueber stdio (SchemaPin-verifiziert) | No |
 | `toolclad-browser` | Browser-ToolClad-Backend (CDP) — nur ein Platzhalter; liefert einen expliziten Fehler, bis das CDP-Backend verfuegbar ist | No |

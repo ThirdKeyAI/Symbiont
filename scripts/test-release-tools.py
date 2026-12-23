@@ -71,6 +71,11 @@ shutil.copyfile(Path(os.environ['FIXTURES']) / url.rsplit('/', 1)[1], args[args.
                 if case == 'valid':
                     self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
                     self.assertEqual(installed.read_bytes(), content)
+                    # Binary install only: no shell profile edits, no project
+                    # files in the working directory and no printed token.
+                    self.assertEqual([p.name for p in home.iterdir()], [])
+                    self.assertFalse((root / 'symbi.quick.toml').exists())
+                    self.assertNotIn('token', result.stdout.lower())
                     self.assertEqual(log.read_text().splitlines(), [
                         'https://github.com/thirdkeyai/symbiont/releases/latest/download/checksums.txt',
                         f'https://github.com/thirdkeyai/symbiont/releases/download/v2.0.0/{archive}'])

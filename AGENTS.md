@@ -81,13 +81,10 @@ resolver had to be lifted for this path; see
 
 ## Releasing
 
-See `docs/release-runbook.md` for the full release process, including:
-
-- How to determine which crates need version bumps
-- Cross-crate version reference update checklist
-- CI verification steps before tagging
-- Docker build cache pitfalls
-- crates.io publish order
+Maintainers keep the release runbook (version bumps, cross-crate version
+references, CI checks before tagging, Docker cache pitfalls and crates.io publish
+order) privately. To check a published release, follow
+`docs/release-verification.md`.
 
 ## OSS Sync
 
@@ -298,6 +295,11 @@ Changed file grants require a new run. See `docs/interactive-terminal-boundary.m
 **Adding a new tool does not require Rust code.** Drop a `.clad.toml` in `tools/`, the runtime picks it up.
 
 **MCP backend (`mcp-client` feature).** A manifest can carry an `[mcp]` block (`server`, `tool`, optional `field_map`) to route the tool to an upstream MCP server over stdio instead of a local binary. Servers are declared in the project’s `mcp-config.toml`; the `~/.symbiont/` fallback is available only outside production. Invocation is SchemaPin-verified fail-closed by default (TOFU key pinning; a post-pin key swap is rejected); `ToolCladExecutor::with_mcp_verification(false)` opts out for local dev. This is how `symbi run` and the DSL `reason()`/`tool_call()` builtins execute real tools — see `docs/mcp-tools.md`.
+
+Blob connections may select the fixed local daemon broker through
+`[servers.blob.blob]`. This path requires scoped credentials, SchemaPin and a
+governed run journal; it never exposes locker mounts or credentials to workers.
+See `docs/mcp-tools.md` and the disposable `blob_broker` integration test.
 
 ## Agent Delegation (chat coordinator)
 

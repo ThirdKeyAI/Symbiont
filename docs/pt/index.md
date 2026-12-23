@@ -4,7 +4,7 @@ nav_exclude: true
 
 # Documentacao do Symbiont
 
-**Symbiont 2.0:** Antes de atualizar, leia o [guia de migração](/migration-2.0/) e a [verificação da versão](release-verification.md). O cache de prompts e as melhorias governadas continuam opcionais e exigem ativação explícita; agentes existentes não aderem automaticamente.
+**Symbiont 3.x:** Antes de atualizar, leia o [guia de migração](/migration-2.0/) e a [verificação da versão](release-verification.md). O cache de prompts e as melhorias governadas continuam opcionais e exigem ativação explícita; agentes existentes não aderem automaticamente.
 
 Plataforma governada por politicas para construir aplicacoes agenticas. Execute agentes de IA e ferramentas sob controles explicitos de politicas, identidade e auditoria.
 
@@ -59,16 +59,21 @@ curl -fsSL https://raw.githubusercontent.com/ThirdKeyAI/Symbiont/main/scripts/in
 export PATH="$HOME/.symbi/bin:$PATH"
 ```
 
+O instalador instala apenas o binario: nao altera o perfil do seu shell, nao cria arquivos de projeto nem gera tokens.
+
 **Escreva duas politicas e avalie contra elas:**
 
+Os comandos abaixo sao executados em um novo diretorio temporario, de modo que nada e gravado no seu diretorio atual; `cd -` leva voce de volta.
+
 ```bash
-mkdir -p /tmp/p && cat > /tmp/p/policy.cedar <<'EOF'
+cd "$(mktemp -d)"
+mkdir p && cat > p/policy.cedar <<'EOF'
 forbid(principal, action == Symbi::Action::"tool_call::list_agents",   resource);
 permit(principal, action == Symbi::Action::"tool_call::system_health", resource);
 EOF
 
-echo '{"tool_name":"list_agents"}'   | symbi policy evaluate --stdin --policies /tmp/p --json
-echo '{"tool_name":"system_health"}' | symbi policy evaluate --stdin --policies /tmp/p --json
+echo '{"tool_name":"list_agents"}'   | symbi policy evaluate --stdin --policies p --json
+echo '{"tool_name":"system_health"}' | symbi policy evaluate --stdin --policies p --json
 ```
 
 ```json

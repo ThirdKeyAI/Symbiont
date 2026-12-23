@@ -168,11 +168,7 @@ agent complex_agent(
 
     // Complex types
     data: Array<Record>,
-    config: Map<String, Value>,
-
-    // Security-aware types
-    sensitive_data: EncryptedData<PersonalInfo>,
-    credentials: SecureString
+    config: Map<String, Value>
 ) -> ProcessingResult {
     // Implementation
 }
@@ -289,30 +285,12 @@ let config: Map<String, String> = {
 let unique_ids: Set<String> = {"id1", "id2", "id3"};
 ```
 
-### Tipos conscientes de la seguridad
-
-```rust
-// Encrypted types
-let secret: EncryptedString = encrypt("sensitive_data", key);
-let secure_number: Encrypted<int> = encrypt(42, key);
-
-// Private data with differential privacy
-let private_data: PrivateData<float> = PrivateData::new(value, epsilon=1.0);
-
-// Verifiable results with zero-knowledge proofs
-let verified_result: VerifiableResult<Analysis> = VerifiableResult {
-    value: analysis,
-    proof: generate_proof(analysis),
-    signature: sign(analysis)
-};
-```
-
 ### Tipos personalizados
 
 ```rust
 // Type aliases
 type UserId = String;
-type EncryptedPersonalInfo = EncryptedData<PersonalInfo>;
+type UserIds = Array<UserId>;
 ```
 
 > **Caracteristica planificada** — Las definiciones de `struct` y `enum` estan planificadas para una futura version. Actualmente, solo se soportan los alias de `type`.
@@ -321,7 +299,7 @@ type EncryptedPersonalInfo = EncryptedData<PersonalInfo>;
 > // Struct definitions (planned)
 > struct PersonalInfo {
 >     name: String,
->     email: EncryptedString,
+>     email: String,
 >     phone: Optional<String>,
 >     birth_date: Date
 > }
@@ -339,54 +317,28 @@ type EncryptedPersonalInfo = EncryptedData<PersonalInfo>;
 
 ## Contexto de ejecucion
 
-Configura como se ejecuta tu agente con la clausula `with`:
+La clausula `with` define como se ejecuta el cuerpo de un agente. El runtime
+aplica dos atributos:
 
-### Gestion de memoria
+| Atributo | Valores | Efecto |
+|----------|---------|--------|
+| `sandbox` | `docker` (`tier1`), `gvisor` (`tier2`), `firecracker` (`tier3`), `landlock`, `e2b` | Selecciona el backend de aislamiento para los comandos del agente. `e2b` se analiza, pero no esta disponible actualmente. |
+| `timeout` | `30.seconds`, `5.minutes`, `1.hours`, `"90s"` o segundos como numero | Limita la ejecucion del agente y sus comandos en sandbox. Debe estar entre 1 segundo y 1 dia. |
 
-```rust
-agent persistent_agent(data: DataSet) -> Result {
-    with memory = "persistent", storage = "encrypted" {
-        // Agent state persists across sessions
-        store_knowledge(data);
-        return process_with_history(data);
-    }
-}
-
-agent ephemeral_agent(query: String) -> Answer {
-    with memory = "ephemeral", cleanup = "immediate" {
-        // Agent state is discarded after execution
-        return quick_answer(query);
-    }
-}
-```
-
-### Configuracion de privacidad
-
-```rust
-agent privacy_preserving_agent(sensitive_data: PersonalInfo) -> Statistics {
-    with privacy = "differential", epsilon = 1.0 {
-        // Add differential privacy noise
-        let noisy_stats = compute_statistics(sensitive_data);
-        return add_privacy_noise(noisy_stats, epsilon);
-    }
-}
-```
-
-### Configuracion de seguridad
+<a id="security-configuration"></a>
 
 ```rust
 agent high_security_agent(classified_data: ClassifiedInfo) -> Report {
-    with
-        security = "maximum",
-        sandbox = "firecracker",
-        encryption = "homomorphic",
-        requires = "top_secret_clearance"
-    {
-        // High-security processing
+    with sandbox = "firecracker", timeout = 5.minutes {
         return process_classified(classified_data);
     }
 }
 ```
+
+Otros atributos, como `security = "maximum"`, se conservan en el AST analizado,
+pero nada los aplica, y la ejecucion conversacional los rechaza. Repetir el mismo
+atributo en un bloque `with`, o elegir sandboxes distintos en dos bloques de un
+mismo agente, es un error.
 
 Use `sandbox = "landlock"` para el backend nativo opcional de Linux. Los agentes
 registrados por HTTP y los programados deben nombrarlo explicitamente. Landlock
@@ -397,120 +349,24 @@ Firecracker ni de ejecucion alojada.
 
 ## Funciones integradas
 
-### Procesamiento de datos
+La DSL tiene estas funciones integradas:
 
-```rust
-// Validation functions
-if (validate_input(data)) {
-    // Process valid data
-}
+| Grupo | Funciones |
+|-------|-----------|
+| Valores | `print`, `len`, `upper`, `lower`, `format`, `parse_json` |
+| Llamadas al modelo y patrones de razonamiento | `reason`, `llm_call`, `tool_call`, `chain`, `debate`, `map_reduce`, `director` |
+| Entre agentes | `ask`, `send_to`, `delegate`, `spawn_agent`, `parallel`, `race` |
 
-// Data transformation
-let cleaned_data = sanitize(raw_data);
-let normalized = normalize(cleaned_data);
-```
-
-### Operaciones criptograficas
-
-```rust
-// Encryption/Decryption
-let encrypted = encrypt(plaintext, public_key);
-let decrypted = decrypt(ciphertext, private_key);
-
-// Digital signatures
-let signature = sign(message, private_key);
-let valid = verify(message, signature, public_key);
-
-// Zero-knowledge proofs
-let proof = prove(statement);
-let verified = verify_proof(proof, public_statement);
-```
-
-### Auditoria y registro
-
-```rust
-// Audit logging
-audit_log("operation_started", {
-    "operation": "data_processing",
-    "user": user.id,
-    "timestamp": now()
-});
-
-// Security events
-security_event("policy_violation", {
-    "policy": "data_access",
-    "user": user.id,
-    "resource": resource.id
-});
-```
+La [guia del REPL](/repl-guide#built-in-functions) muestra las funciones de valores con ejemplos.
 
 ---
 
 ## Comunicacion entre agentes
 
-### Mensajeria directa
-
-```rust
-agent coordinator(task: Task) -> Result {
-    with communication = "secure" {
-        // Send task to specialized agent
-        let result = agent security_analyzer.analyze(task);
-
-        if (result.safe) {
-            let processed = agent data_processor.process(task);
-            return processed;
-        } else {
-            return reject("Security check failed");
-        }
-    }
-}
-```
-
-### Patron publicar-suscribir
-
-```rust
-agent event_publisher(event: Event) -> Confirmation {
-    with communication = "broadcast" {
-        // Broadcast event to all subscribers
-        broadcast(EventNotification {
-            type: event.type,
-            data: event.data,
-            timestamp: now()
-        });
-
-        return Confirmation { sent: true };
-    }
-}
-
-agent event_subscriber() -> Void {
-    with communication = "subscribe" {
-        // Subscribe to specific events
-        let events = subscribe(EventNotification);
-
-        for event in events {
-            process_event(event);
-        }
-    }
-}
-```
-
-### Comunicacion segura
-
-```rust
-agent secure_collaborator(request: SecureRequest) -> SecureResponse {
-    with
-        communication = "encrypted",
-        authentication = "mutual_tls"
-    {
-        // Establish secure channel
-        let channel = establish_secure_channel(request.source);
-
-        // Send encrypted response
-        let response = process_request(request);
-        return encrypt_response(response, channel.key);
-    }
-}
-```
+Los agentes se comunican mediante `ask`, `send_to`, `delegate`, `parallel` y
+`race`. Cada llamada pasa por el gate de politicas de comunicacion, que rechaza
+todo lo que ninguna regla permite. Los mensajes se firman, no se cifran. Vea
+[Communication Policy Gate](/runtime-architecture#communication-policy-gate).
 
 ---
 
@@ -617,10 +473,7 @@ agent api_integrator(request: APIRequest) -> APIResponse {
         audit: all_api_calls with response_codes
     }
 
-    with
-        timeout = 30.seconds,
-        retry_policy = "exponential_backoff"
-    {
+    with timeout = 30.seconds {
         let response = call_external_api(request);
         return transform_response(response);
     }
@@ -687,12 +540,7 @@ agent medical_analyzer(patient_data: EncryptedPatientRecord) -> MedicalInsights 
         ]
     }
 
-    with
-        memory = "encrypted",
-        privacy = "differential",
-        security = "high",
-        requires = "medical_clearance"
-    {
+    with sandbox = "firecracker" {
         try {
             let decrypted = decrypt(patient_data, medical_key);
             let anonymized = anonymize_data(decrypted);
@@ -730,11 +578,7 @@ agent fraud_detector(transaction: Transaction) -> FraudAssessment {
         audit: all_decisions with reasoning
     }
 
-    with
-        memory = "ephemeral",
-        timeout = 500.milliseconds,
-        priority = "high"
-    {
+    with timeout = 5.seconds {
         let risk_score = calculate_risk(transaction);
         let historical_pattern = analyze_pattern(transaction.account_id);
 

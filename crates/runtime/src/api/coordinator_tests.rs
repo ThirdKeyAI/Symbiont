@@ -751,7 +751,18 @@ async fn delegated_disconnect_finishes_child_audit_before_parent_termination() {
     let records = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
             let records =
-                ProtectedJournal::verify_run(&root.path, &fixture.probe.key, root.run_id).unwrap();
+                match ProtectedJournal::verify_run(&root.path, &fixture.probe.key, root.run_id) {
+                    Ok(records) => records,
+                    // The disconnect appends concurrently; retry only the snapshot race.
+                    Err(crate::reasoning::loop_types::JournalError::WriteFailed(message))
+                        if message
+                            == "journal changed during verification; inspect a stable snapshot" =>
+                    {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                        continue;
+                    }
+                    Err(error) => panic!("root audit verification failed: {error}"),
+                };
             if matches!(records.last().unwrap().event, LoopEvent::Terminated { .. }) {
                 break records;
             }

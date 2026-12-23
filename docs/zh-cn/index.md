@@ -4,7 +4,7 @@ nav_exclude: true
 
 # Symbiont 文档
 
-**Symbiont 2.0：** 升级前请阅读[迁移指南](/migration-2.0/)和[发布验证指南](release-verification.md)。提示词缓存和受治理改进仍为可选功能，需要显式启用；现有代理不会自动启用这些功能。
+**Symbiont 3.x：** 升级前请阅读[迁移指南](/migration-2.0/)和[发布验证指南](release-verification.md)。提示词缓存和受治理改进仍为可选功能，需要显式启用；现有代理不会自动启用这些功能。
 
 用于构建智能体应用的策略治理平台。在明确的策略、身份和审计控制下执行 AI 智能体和工具。
 
@@ -59,16 +59,21 @@ curl -fsSL https://raw.githubusercontent.com/ThirdKeyAI/Symbiont/main/scripts/in
 export PATH="$HOME/.symbi/bin:$PATH"
 ```
 
+安装脚本只安装二进制文件：不会修改 shell 配置文件，也不会创建项目文件或生成令牌。
+
 **写两条策略并据此求值：**
 
+以下命令在新建的临时目录中运行，因此不会向当前目录写入任何内容；运行 `cd -` 可返回原目录。
+
 ```bash
-mkdir -p /tmp/p && cat > /tmp/p/policy.cedar <<'EOF'
+cd "$(mktemp -d)"
+mkdir p && cat > p/policy.cedar <<'EOF'
 forbid(principal, action == Symbi::Action::"tool_call::list_agents",   resource);
 permit(principal, action == Symbi::Action::"tool_call::system_health", resource);
 EOF
 
-echo '{"tool_name":"list_agents"}'   | symbi policy evaluate --stdin --policies /tmp/p --json
-echo '{"tool_name":"system_health"}' | symbi policy evaluate --stdin --policies /tmp/p --json
+echo '{"tool_name":"list_agents"}'   | symbi policy evaluate --stdin --policies p --json
+echo '{"tool_name":"system_health"}' | symbi policy evaluate --stdin --policies p --json
 ```
 
 ```json

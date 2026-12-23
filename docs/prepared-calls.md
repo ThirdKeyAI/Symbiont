@@ -89,5 +89,5 @@ Managed CLI action brokerage, selected Docker/gVisor command/MCP/PTY execution
 and protected journals on covered entry points are implemented. Remaining work
 includes canonical DSL/REPL source and sandbox binding, other effect/audit paths,
 full egress controls and the complete shipping-entry-point E2E matrix. See the
-[branch guide](containment-branch-guide.md) for the current coverage. These
+[containment operator guide](containment-branch-guide.md) for the current coverage. These
 call-binding controls do not establish whole-system containment.

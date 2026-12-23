@@ -15,7 +15,7 @@
     "docs/security-model.md",
     "docs/scheduling.md",
     "docs/http-input.md",
-    "docs/native-execution-guide.md",
+    "docs/landlock-development.md",
     "docs/repl-guide.md",
     "docs/reasoning-loop.md",
     "docs/index.md",

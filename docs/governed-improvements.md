@@ -69,14 +69,9 @@ The model receives case inputs without the expected outputs. Every outcome and
 signed journal is retained in a new private test project. Failed candidates stay
 unpromoted; the driver never relaxes acceptance thresholds to finish the lifecycle.
 This is an engineering pilot, not evidence of suitability for a regulated deployment.
-See the [recorded local-model pilot results](governed-intake-pilot.md) for the
-baseline comparison, resource use, lifecycle checks and remaining validation scope.
-
-The [phase 2 follow-up](governed-intake-phase2.md) repeats a frozen candidate on
-new cases against both general and information-matched ordinary controls. It also
-exercises a separate approved Landlock receipt workflow through denial and crash
-recovery. The routing candidate failed all three held-out evaluations and remained
-unpromoted; successful lifecycle controls do not establish model reliability.
+Fixtures for the pilot and its held-out follow-up, in which the routing candidate
+failed and stayed unpromoted, are in
+[`examples/governed-improvements/`](https://github.com/ThirdKeyAI/Symbiont/tree/main/examples/governed-improvements).
 
 ## CLI walkthrough
 

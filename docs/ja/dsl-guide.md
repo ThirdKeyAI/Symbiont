@@ -163,11 +163,7 @@ agent complex_agent(
 
     // Complex types
     data: Array<Record>,
-    config: Map<String, Value>,
-
-    // Security-aware types
-    sensitive_data: EncryptedData<PersonalInfo>,
-    credentials: SecureString
+    config: Map<String, Value>
 ) -> ProcessingResult {
     // Implementation
 }
@@ -284,30 +280,12 @@ let config: Map<String, String> = {
 let unique_ids: Set<String> = {"id1", "id2", "id3"};
 ```
 
-### セキュリティ対応型
-
-```rust
-// Encrypted types
-let secret: EncryptedString = encrypt("sensitive_data", key);
-let secure_number: Encrypted<int> = encrypt(42, key);
-
-// Private data with differential privacy
-let private_data: PrivateData<float> = PrivateData::new(value, epsilon=1.0);
-
-// Verifiable results with zero-knowledge proofs
-let verified_result: VerifiableResult<Analysis> = VerifiableResult {
-    value: analysis,
-    proof: generate_proof(analysis),
-    signature: sign(analysis)
-};
-```
-
 ### カスタム型
 
 ```rust
 // Type aliases
 type UserId = String;
-type EncryptedPersonalInfo = EncryptedData<PersonalInfo>;
+type UserIds = Array<UserId>;
 ```
 
 > **計画中の機能** — `struct` と `enum` の定義は将来のリリースで予定されています。現在は `type` エイリアスのみがサポートされています。
@@ -316,7 +294,7 @@ type EncryptedPersonalInfo = EncryptedData<PersonalInfo>;
 > // Struct definitions (planned)
 > struct PersonalInfo {
 >     name: String,
->     email: EncryptedString,
+>     email: String,
 >     phone: Optional<String>,
 >     birth_date: Date
 > }
@@ -334,56 +312,24 @@ type EncryptedPersonalInfo = EncryptedData<PersonalInfo>;
 
 ## 実行コンテキスト
 
-`with`句でエージェントの実行方法を設定します：
+`with` 句は、エージェント本体の実行方法を設定します。ランタイムが強制する属性は次の 2 つです。
 
-### メモリ管理
-
-```rust
-agent persistent_agent(data: DataSet) -> Result {
-    with memory = "persistent", storage = "encrypted" {
-        // Agent state persists across sessions
-        store_knowledge(data);
-        return process_with_history(data);
-    }
-}
-
-agent ephemeral_agent(query: String) -> Answer {
-    with memory = "ephemeral", cleanup = "immediate" {
-        // Agent state is discarded after execution
-        return quick_answer(query);
-    }
-}
-```
-
-### プライバシー設定
-
-```rust
-agent privacy_preserving_agent(sensitive_data: PersonalInfo) -> Statistics {
-    with privacy = "differential", epsilon = 1.0 {
-        // Add differential privacy noise
-        let noisy_stats = compute_statistics(sensitive_data);
-        return add_privacy_noise(noisy_stats, epsilon);
-    }
-}
-```
+| 属性 | 値 | 効果 |
+|------|----|------|
+| `sandbox` | `docker` (`tier1`)、`gvisor` (`tier2`)、`firecracker` (`tier3`)、`landlock`、`e2b` | エージェントのコマンドに使う分離バックエンドを選択します。`e2b` は解析されますが、現在は利用できません。 |
+| `timeout` | `30.seconds`、`5.minutes`、`1.hours`、`"90s"`、または秒数 | エージェントの実行とサンドボックス内のコマンドの時間を制限します。1 秒から 1 日の範囲で指定します。 |
 
 <a id="security-configuration"></a>
 
-### セキュリティ設定
-
 ```rust
 agent high_security_agent(classified_data: ClassifiedInfo) -> Report {
-    with
-        security = "maximum",
-        sandbox = "firecracker",
-        encryption = "homomorphic",
-        requires = "top_secret_clearance"
-    {
-        // High-security processing
+    with sandbox = "firecracker", timeout = 5.minutes {
         return process_classified(classified_data);
     }
 }
 ```
+
+`security = "maximum"` などその他の属性は解析済み AST に保持されますが、何も強制せず、会話型実行では拒否されます。1 つの `with` ブロックで同じ属性を 2 回指定すること、または 1 つのエージェントの 2 つのブロックで異なるサンドボックスを選ぶことはエラーになります。
 
 オプションの Linux ネイティブバックエンドには `sandbox = "landlock"` を使用します。
 HTTP 登録エージェントとスケジュール済みエージェントは明示的に指定する必要があります。
@@ -393,120 +339,21 @@ Landlock は独立した受付分岐であり、Docker、gVisor、Firecracker、
 
 ## 組み込み関数
 
-### データ処理
+DSL には次の組み込み関数があります。
 
-```rust
-// Validation functions
-if (validate_input(data)) {
-    // Process valid data
-}
+| グループ | 関数 |
+|----------|------|
+| 値 | `print`、`len`、`upper`、`lower`、`format`、`parse_json` |
+| モデル呼び出しと推論パターン | `reason`、`llm_call`、`tool_call`、`chain`、`debate`、`map_reduce`、`director` |
+| エージェント間 | `ask`、`send_to`、`delegate`、`spawn_agent`、`parallel`、`race` |
 
-// Data transformation
-let cleaned_data = sanitize(raw_data);
-let normalized = normalize(cleaned_data);
-```
-
-### 暗号化操作
-
-```rust
-// Encryption/Decryption
-let encrypted = encrypt(plaintext, public_key);
-let decrypted = decrypt(ciphertext, private_key);
-
-// Digital signatures
-let signature = sign(message, private_key);
-let valid = verify(message, signature, public_key);
-
-// Zero-knowledge proofs
-let proof = prove(statement);
-let verified = verify_proof(proof, public_statement);
-```
-
-### 監査とログ記録
-
-```rust
-// Audit logging
-audit_log("operation_started", {
-    "operation": "data_processing",
-    "user": user.id,
-    "timestamp": now()
-});
-
-// Security events
-security_event("policy_violation", {
-    "policy": "data_access",
-    "user": user.id,
-    "resource": resource.id
-});
-```
+値の関数の例は [REPL ガイド](/repl-guide#built-in-functions) にあります。
 
 ---
 
 ## エージェント間通信
 
-### 直接メッセージング
-
-```rust
-agent coordinator(task: Task) -> Result {
-    with communication = "secure" {
-        // Send task to specialized agent
-        let result = agent security_analyzer.analyze(task);
-
-        if (result.safe) {
-            let processed = agent data_processor.process(task);
-            return processed;
-        } else {
-            return reject("Security check failed");
-        }
-    }
-}
-```
-
-### パブリッシュ・サブスクライブパターン
-
-```rust
-agent event_publisher(event: Event) -> Confirmation {
-    with communication = "broadcast" {
-        // Broadcast event to all subscribers
-        broadcast(EventNotification {
-            type: event.type,
-            data: event.data,
-            timestamp: now()
-        });
-
-        return Confirmation { sent: true };
-    }
-}
-
-agent event_subscriber() -> Void {
-    with communication = "subscribe" {
-        // Subscribe to specific events
-        let events = subscribe(EventNotification);
-
-        for event in events {
-            process_event(event);
-        }
-    }
-}
-```
-
-### セキュア通信
-
-```rust
-agent secure_collaborator(request: SecureRequest) -> SecureResponse {
-    with
-        communication = "encrypted",
-        authentication = "mutual_tls"
-    {
-        // Establish secure channel
-        let channel = establish_secure_channel(request.source);
-
-        // Send encrypted response
-        let response = process_request(request);
-        return encrypt_response(response, channel.key);
-    }
-}
-```
+エージェントは `ask`、`send_to`、`delegate`、`parallel`、`race` で互いに通信します。各呼び出しは通信ポリシーゲートを通過し、どのルールも許可しないものは拒否されます。メッセージは署名されますが、暗号化はされません。[Communication Policy Gate](/runtime-architecture#communication-policy-gate) を参照してください。
 
 ---
 
@@ -613,10 +460,7 @@ agent api_integrator(request: APIRequest) -> APIResponse {
         audit: all_api_calls with response_codes
     }
 
-    with
-        timeout = 30.seconds,
-        retry_policy = "exponential_backoff"
-    {
+    with timeout = 30.seconds {
         let response = call_external_api(request);
         return transform_response(response);
     }
@@ -683,12 +527,7 @@ agent medical_analyzer(patient_data: EncryptedPatientRecord) -> MedicalInsights 
         ]
     }
 
-    with
-        memory = "encrypted",
-        privacy = "differential",
-        security = "high",
-        requires = "medical_clearance"
-    {
+    with sandbox = "firecracker" {
         try {
             let decrypted = decrypt(patient_data, medical_key);
             let anonymized = anonymize_data(decrypted);
@@ -726,11 +565,7 @@ agent fraud_detector(transaction: Transaction) -> FraudAssessment {
         audit: all_decisions with reasoning
     }
 
-    with
-        memory = "ephemeral",
-        timeout = 500.milliseconds,
-        priority = "high"
-    {
+    with timeout = 5.seconds {
         let risk_score = calculate_risk(transaction);
         let historical_pattern = analyze_pattern(transaction.account_id);
 

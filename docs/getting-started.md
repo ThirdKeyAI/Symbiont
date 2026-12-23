@@ -38,6 +38,33 @@ Required only if you install via `cargo install` or build the repository yoursel
 
 > **Note:** Vector search is built in. Symbi ships with [LanceDB](https://lancedb.com/) as an embedded vector database -- no external service required.
 
+### Platform support
+
+Linux is the reference platform. The macOS and Windows binaries are compiled for
+every release, but CI runs the test suites, including every sandbox test, on
+Linux only.
+
+| Capability | Linux | macOS (ARM64) |
+|------------|-------|---------------|
+| `landlock` (native workers) | Yes, with Landlock ABI 6+ | No |
+| `tier1` (Docker) | Yes | Yes, with a running Docker daemon |
+| `tier2` (gVisor) | Yes, with `runsc` | No |
+| `tier3` (Firecracker) | Yes, with `/dev/kvm` | No |
+| `tier0` (no sandbox, development only) | Yes | Yes |
+| [Source queries](source-queries.md), [filesystem grants](filesystem-grants.md) and [file publication recovery](file-publication-recovery.md) | Yes | No |
+| `dev-agent` profile with Landlock | Yes | No |
+
+**macOS.** Keep the default `tier1`: agent commands then run in Linux containers
+through Docker. There is no native macOS sandbox. A project that selects
+`landlock` is rejected by `symbi doctor` and when a command is validated; nothing
+falls back to unconfined host execution. Source queries, filesystem grants and
+file publication recovery depend on a Linux-only file broker, so they are
+unavailable on every tier. Policy evaluation, approvals and audit journals are
+not tied to the sandbox backend and contain no Linux-only code.
+
+**Windows.** Governed execution is not supported. `symbi run`, registered HTTP
+and scheduled agent runs, audit journals and container supervision require Unix.
+
 ---
 
 ## Installation
@@ -64,16 +91,22 @@ or `shasum`. It reads the latest release's checksum manifest, selects exactly on
 versioned archive for the detected platform, and verifies its SHA-256 before
 extracting it into `~/.symbi/bin`. Missing or ambiguous entries and checksum
 failures stop installation. To choose another root, set `SYMBI_INSTALL_DIR` on the
-`bash` process. Reload your shell or set `PATH` as above after installation.
+`bash` process. The installer only installs the binary: it does not edit your
+shell profile, create project files or generate tokens. Add the `PATH` line above
+to your shell profile to keep it.
 
 **Manual download:**
 Download a specific version from [GitHub Releases](https://github.com/ThirdKeyAI/Symbiont/releases).
 Archives are available for Linux x86_64/ARM64, macOS ARM64 and Windows x86_64.
+The Linux x86_64 binary is built on Ubuntu 22.04, and publication fails if it
+requires a glibc newer than 2.35, so it runs on distributions with glibc 2.35 or
+later.
 The shell installer supports the Linux and macOS targets; use the ZIP archive on Windows.
 Follow [release verification](release-verification.md) to check the signed checksum
 manifest, source commit and archive before adding the binary to `PATH`.
 
-Installing a macOS or Windows binary does not provide Landlock isolation.
+Installing a macOS or Windows binary does not provide Landlock isolation; see
+[platform support](#platform-support) for what each system can run.
 Landlock requires Linux ABI 6+, seccomp, unprivileged user/mount/network namespaces,
 cgroup v2 delegation and a systemd user manager. Select it per project with
 `symbi init --sandbox landlock`; see [Linux setup](landlock-development.md).
@@ -162,15 +195,19 @@ cargo run -- mcp --help
 Two things work offline, before you configure any model provider. Both
 demonstrate what Symbiont actually does, so start here.
 
+The commands below run in a new temporary directory, so nothing is written into
+the directory you started from; `cd -` takes you back.
+
 **Evaluate a policy.** The Cedar gate is the same one the runtime wires into
 the live reasoning loop:
 
 ```bash
-mkdir -p /tmp/p && cat > /tmp/p/policy.cedar <<'EOF'
+cd "$(mktemp -d)"
+mkdir p && cat > p/policy.cedar <<'EOF'
 forbid(principal, action == Symbi::Action::"tool_call::list_agents",   resource);
 permit(principal, action == Symbi::Action::"tool_call::system_health", resource);
 EOF
-echo '{"tool_name":"list_agents"}' | symbi policy evaluate --stdin --policies /tmp/p --json
+echo '{"tool_name":"list_agents"}' | symbi policy evaluate --stdin --policies p --json
 ```
 
 **Define a governed tool and dry-run it.** Argument types, scope limits and
@@ -300,7 +337,10 @@ The command resolves agent names by searching: direct path, then `agents/` direc
 ```bash
 symbi run assistant -i 'Summarize this document'
 symbi run agents/recon.symbi -i '{"target": "10.0.1.5"}' --max-iterations 5
+symbi run assistant -i 'Summarize this document' --model claude-haiku-5-5
 ```
+
+`--model` selects the model for the run's inference calls instead of the provider's configured model, and the run journal records it.
 
 Tool commands, parsers, MCP and PTY execution require the selected container
 backend, a cached image with the declared executables, and explicit data mounts.
@@ -622,7 +662,7 @@ cd crates/runtime && cargo run --example context_example
 | `orga-adaptive` | Advanced reasoning primitives | No |
 | `cron` | Persistent cron scheduling | **Yes** |
 | `cli-executor` | Governed AI CLI subprocesses — Mode B | **Yes** |
-| `native-sandbox` | Native process sandboxing | No |
+| `native-sandbox` | Runs tools directly on the host for local debugging. Provides no isolation and compiles only in debug builds; for isolated native workers use [Landlock](landlock-development.md) | No |
 | `metrics` | OpenTelemetry metrics/tracing | No |
 | `session` | Experimental multiparty session-type protocol monitor | No |
 | `mcp-client` | MCP-backed ToolClad tool execution over stdio (SchemaPin-verified) | No — always on in `symbi` |

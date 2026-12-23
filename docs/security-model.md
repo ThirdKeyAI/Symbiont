@@ -1,98 +1,76 @@
 # Security Model
 
-Comprehensive security architecture ensuring zero-trust, policy-driven protection for AI agents.
-
-
+How Symbiont contains agent actions, decides which ones may run, and records what
+happened.
 
 ---
 
 ## Overview
 
-**In development — optional outbound capabilities:** an operator-owned profile
-binds each governed HTTP tool to a named operation, destination, credential source
-and execution lifetime. Managed inference shares the credential resolver and
-revocable authority. Existing projects remain unchanged until they opt in. See
-[configuration and limits](outbound-capabilities.md) and the
-[security control catalogue](security/README.md), which distinguishes implementation
-from retained validation evidence. This does not qualify every route or sandbox.
+This page describes the controls the 3.0 runtime implements. The
+[security control catalog](security/README.md) maps each control to its code and
+tests and separates implementation from retained validation evidence. The
+[containment guide](containment-branch-guide.md) lists which entry points use each
+boundary and what each deployment must provide. A control described here applies
+only to the paths those pages list.
 
-**Containment coverage:** 1.21.0 adds selected Docker/gVisor effect
-boundaries, exact prepared-call approvals, protected journals on covered entry
-points and independent worker ownership. See the [containment guide](containment-branch-guide.md)
-for implemented paths and deployment assumptions. The architecture and tier
-configuration below are not evidence of complete enforcement across all paths.
-Firecracker oneshot commands, parsers, MCP stdio, PTY sessions and managed CLI
-workers use a versioned guest transport and independent VMM ownership. Managed
-VMs receive only runtime-issued tool/inference capabilities. Isolated browser
-execution remains unavailable. [Firecracker setup](firecracker-setup.md) describes guest and
-host deployment requirements; Docker tests do not validate a VM deployment.
+### Trust assumptions
 
-Symbiont implements a security-first architecture designed for regulated and high-assurance environments. The security model is built on zero-trust principles with comprehensive policy enforcement, multi-tier sandboxing, and cryptographic auditability.
+Runtime and host administrators are trusted. The controls below constrain agents,
+model output, tools and the content they read. They do not protect against
+someone who can change the runtime binary, its configuration or the host.
 
-### Security Principles
+### Principles
 
-- **Zero Trust**: All components and communications are verified
-- **Defense in Depth**: Multiple security layers with no single point of failure
-- **Policy-Driven**: Declarative security policies enforced at runtime
-- **Complete Auditability**: Every operation logged with cryptographic integrity
-- **Least Privilege**: Minimal permissions required for operation
+- **Fail closed:** a missing policy, verifier, approval surface or audit store
+  denies the action instead of allowing it.
+- **Least privilege:** sandboxes start without network access or host mounts, and
+  each tool receives only the files and credentials its invocation is granted.
+- **Exact authorization:** policy and approval decisions bind to the prepared call
+  that will run, not to a tool name or a description of it.
+- **Evidence over claims:** covered runs write a signed, hash-chained journal that
+  can be verified after the fact.
 
 ---
 
-## Multi-Tier Sandboxing
+## Sandboxing
 
-The runtime ships three numbered host-isolation tiers (Tier 1 → Tier 3), the named `landlock` backend, and one hosted-execution backend (E2B). The numbered tiers form a monotonically increasing isolation ladder. Neither `landlock` nor E2B is a peer on that ladder: Landlock is a daemon-free kernel-enforced backend for one-shot commands, parsers and the managed CLI child, documented in [Landlock (native workers)](#landlock-daemon-free); E2B executes on third-party infrastructure and is documented separately below.
+Commands, parsers, MCP stdio servers and managed CLI workers run in a sandbox
+chosen by configuration. Select one per agent in the DSL with
+`with sandbox = "..." { }`, or set a project default with `[sandbox] tier = "..."`
+in `symbiont.toml`. The runtime does not choose a tier by assessing risk.
 
-```mermaid
-graph TB
-    A[Risk Assessment Engine] --> B{Risk Level}
+| Tier | Config name | Boundary | Notes |
+|------|-------------|----------|-------|
+| Development host | `none` (`tier0`) | None | Needs `SYMBIONT_ALLOW_UNISOLATED=1`; refused in production |
+| Landlock | `landlock` | Kernel access control on a native process | Linux only; daemon-free |
+| Tier 1 | `docker` (`tier1`) | Container | Default |
+| Tier 2 | `gvisor` (`tier2`) | Container on the gVisor user-space kernel | Needs `runsc` |
+| Tier 3 | `firecracker` (`tier3`) | KVM microVM | Needs a kernel and rootfs image |
+| Hosted | `e2b` | None on this host | Unavailable; see below |
 
-    B -->|Low Risk| C[Tier 1: Docker]
-    B -->|Medium Risk| D[Tier 2: gVisor]
-    B -->|High Risk| E[Tier 3: Firecracker]
+Every on-host tier ships in the open-source runtime. Which ones a host can run
+depends on its operating system; see [platform support](getting-started.md#platform-support).
 
-    A -.->|Opt-in via DSL| H[Hosted: E2B]
-
-    subgraph "Tier 1: Container Isolation"
-        C1[Container Runtime]
-        C2[Resource Limits]
-        C3[Network Isolation]
-        C4[Read-only Filesystem]
-    end
-
-    subgraph "Tier 2: User-space Kernel"
-        D1[System Call Interception]
-        D2[Memory Protection]
-        D3[I/O Virtualization]
-        D4[Enhanced Isolation]
-    end
-
-    subgraph "Tier 3: microVM"
-        E1[KVM Hardware Virtualization]
-        E2[Dedicated Kernel]
-        E3[Read-only Rootfs]
-        E4[Per-execution Lifecycle]
-    end
-
-    subgraph "Hosted: third-party cloud"
-        H1[No on-host isolation]
-        H2[Trust assumption: provider]
-        H3[Quick-start, no setup]
-    end
-
-    C --> C1
-    D --> D1
-    E --> E1
-    H --> H1
-```
-
-> **Every host-isolation tier — landlock, Docker, gVisor, and Firecracker — ships in the OSS runtime.** Operators pick the tier per agent via the DSL `with { sandbox = ... }` block, or set a project default via `[sandbox] tier = "..."` in `symbiont.toml`. E2B is opt-in only via the DSL (`with { sandbox = "e2b" }`) and is intentionally not exposed as an `[sandbox] tier` value.
->
 > Strong isolation is a baseline, not an upsell. The tiers stay in the open-source
 > runtime so the community can read, audit and reproduce the boundary it depends on.
 > Guest attestation is the clearest case: a fingerprint over sources you cannot read
 > attests to nothing, so the guest service is open source precisely because it is a
 > security control.
+
+### Protected project paths
+
+Every tier refuses a mount or root that would expose the project's own
+configuration or audit storage: `symbiont.toml`, `toolclad.toml`,
+`mcp-config.toml`, `scope`, `agents`, `tools`, `policies`, `.symbiont` and `.git`.
+The check runs against canonical paths in both directions, so mounting a parent
+of a protected path is refused too.
+
+### Development host (`none`)
+
+`tier = "none"` runs commands as ordinary host processes. It provides process
+lifecycle controls, not containment. It requires `SYMBIONT_ALLOW_UNISOLATED=1`
+and is refused whenever `SYMBIONT_ENV=production`, even with that variable set.
 
 <a id="landlock-daemon-free"></a>
 
@@ -103,7 +81,7 @@ and an externally managed delegated supervisor. It needs no container image or
 container daemon. Docker remains the default. See
 [service setup and migration](landlock-supervision.md).
 
-**Configuration:** Select `with { sandbox = "landlock" }` per agent or set
+**Configuration:** Select `with sandbox = "landlock"` per agent or set
 `[sandbox] tier = "landlock"` in `symbiont.toml`. Registered HTTP and scheduled
 agents must select it explicitly; their existing default remains Docker/Tier1.
 Read-only and writable ceilings come from `[sandbox.roots]`, shared with the other
@@ -150,7 +128,7 @@ x86_64 or aarch64 and working seccomp filtering are required.
 **Migration.** Hosts with ABI 4 or 5 now fail closed; lowering `abi_floor` cannot
 restore the weaker boundary. Workloads requiring Unix services, datagram pairs,
 `io_uring` or compatibility executables must use a suitable supervised backend.
-Audit descriptors include boundary version 3, shared admission and cgroup supervision, the effective ABI requirement,
+Audit descriptors include boundary version 5, shared admission and cgroup supervision, the effective ABI requirement,
 signal/socket scopes, socket policy, ring refusal and inherited-descriptor policy.
 
 **Current coverage.** Registered HTTP and scheduled agents, MCP stdio, governed
@@ -192,67 +170,56 @@ establish adaptive escape resistance. The separate
 `scripts/test-landlock-supervision.py` exercises real cgroup lifecycle failures. See the
 [kernel's Landlock contract](https://docs.kernel.org/userspace-api/landlock.html).
 
-### Tier 1: Docker Isolation
+### Tier 1: Docker
 
-**Use Cases:**
-- Trusted development tasks
-- Low-sensitivity data processing
-- Internal tool operations
+Configure under `[sandbox.docker]` in `symbiont.toml`. The defaults are:
 
-**Security Features:**
-```yaml
-docker_security:
-  memory_limit: "512MB"
-  cpu_limit: "0.5"
-  network_mode: "none"
-  read_only_root: true
-  security_opts:
-    - "no-new-privileges:true"
-    - "seccomp:default"
-  capabilities:
-    drop: ["ALL"]
-    add: ["SETUID", "SETGID"]
+```toml
+[sandbox.docker]
+image = "python:3.12-slim"
+memory_limit = "512m"
+cpu_limit = 1.0
+pids_limit = 128
+network_mode = "none"
+user = "65534:65534"
+working_dir = "/workspace"
 ```
 
-**Threat Protection:**
-- Process isolation from host
-- Resource exhaustion prevention
-- Network access control
-- Filesystem protection
+The runtime always applies:
 
-### Tier 2: gVisor Isolation
+- All Linux capabilities dropped, none added back, and `no-new-privileges`
+- A non-root numeric user; root and non-numeric users are rejected
+- Process, open-file, core-dump and file-size limits
+- Private IPC and cgroup namespaces
+- Removal of the container after each execution
 
-**Use Cases:**
-- Standard production workloads
-- Sensitive data processing
-- External tool integration
+`network_mode` accepts only `none` or `bridge`. Host and shared namespaces are
+refused, and `bridge` is refused in production. Agents that need outbound
+requests use governed HTTP tools instead; see
+[outbound capabilities](outbound-capabilities.md). `extra_flags` accepts only
+`--label=value`. See [Docker containment](docker-containment.md) for the full
+contract.
 
-**Security Features:**
-- User-space kernel implementation
-- System call filtering and translation
-- Memory protection boundaries
-- I/O request validation
+### Tier 2: gVisor
 
-**Configuration:**
-```yaml
-gvisor_security:
-  runtime: "runsc"
-  platform: "ptrace"
-  network: "sandbox"
-  file_access: "exclusive"
-  debug: false
-  strace: false
+gVisor runs the Docker tier under the `runsc` OCI runtime, which intercepts the
+container's system calls in a user-space kernel. The host kernel's attack surface
+shrinks accordingly; the Docker hardening above still applies.
+
+```toml
+[sandbox.gvisor]
+runtime_name = "runsc"   # registered Docker runtime name
+runsc_binary = "runsc"   # binary used for the preflight check
+
+[sandbox.gvisor.docker]
+# The same keys as [sandbox.docker]
 ```
 
-**Advanced Protection:**
-- Kernel vulnerability isolation
-- System call interception
-- Memory corruption prevention
-- Side-channel attack mitigation
+**Prerequisites:** Install [`runsc`](https://gvisor.dev/docs/user_guide/install/)
+and register it as a Docker runtime in `/etc/docker/daemon.json`. `symbi doctor`
+reports whether `runsc` is reachable.
 
-**Prerequisites:** Install [`runsc`](https://gvisor.dev/docs/user_guide/install/) and register it as a Docker runtime in `/etc/docker/daemon.json`. `symbi doctor` reports whether `runsc` is reachable.
-
-### Tier 3: Firecracker microVM
+### Tier 3: Firecracker
 
 **Use Cases:**
 - Highest-isolation workloads (untrusted code, multi-tenant, regulated data)
@@ -262,7 +229,7 @@ gvisor_security:
 **Security Features:**
 - Hardware virtualization via KVM
 - Per-execution microVM with operator-supplied kernel + rootfs
-- Read-only root filesystem by default
+- Read-only root filesystem; a writable rootfs is rejected
 - No shared kernel surface with the host
 - **Guest attestation:** the handshake checks the protocol version and a fingerprint
   of the guest service sources, and refuses a stale or mismatched image before any
@@ -301,156 +268,69 @@ symbi init --profile assistant --sandbox tier3 \
 
 ### Hosted execution: E2B
 
-**E2B is a hosted cloud-sandbox backend, not a host-isolation tier.** It sits outside the Tier 1 → Tier 3 ladder and is documented here for completeness.
-
-**What it is:** Code runs on E2B's infrastructure via their HTTPS API; the runtime ships only an HTTP client. Set `E2B_API_KEY` and select it per agent with `with { sandbox = "e2b" }`. There is no `--sandbox e2b` flag on `symbi init` — E2B is intentionally opt-in via DSL only, since it represents a different trust model than the on-host tiers.
-
-**Use cases:**
-- Quick-start demos and evaluation without installing Docker, gVisor, or Firecracker.
-- Development environments where the operator can't run a sandbox host (CI without privileged mode, locked-down laptops, ARM developer machines).
-
-**What it is not:**
-- Not a substitute for on-host isolation. Code, prompts, and tool outputs traverse E2B's infrastructure. Don't use it for workloads with privacy, residency, or compliance requirements.
-- Not comparable to Tier 1/2/3 in a security review. The runtime maps `E2B → SecurityTier::Hosted`, which sorts **below** `Tier1` for ordering — policies that require host isolation (`tier >= Tier1`) will reject hosted execution.
-
-**Configuration:** No project-level config; set `E2B_API_KEY` in the environment and use `with { sandbox = "e2b" }` per agent.
+The DSL and configuration accept `e2b`, but governed execution rejects it with
+"hosted command transport is unavailable". There is no fallback to the host. In
+the admission order, hosted execution satisfies neither a host-isolation nor a
+Landlock requirement (`SecurityTier::satisfies`).
 
 ---
 
-## Policy Engine
+## Policy Enforcement
 
-### Policy Architecture
+Every action the reasoning loop proposes passes a policy gate before it runs.
+Inline DSL policies, Cedar policies and any required human approval must all
+permit an effect.
 
-The policy engine provides declarative security controls with runtime enforcement:
+### Fail-closed default
 
-```mermaid
-graph TB
-    A[Policy Definition] --> B[Policy Parser]
-    B --> C[Policy Store]
-    C --> D[Policy Engine]
-    D --> E[Enforcement Points]
-    
-    E --> F[Agent Creation]
-    E --> G[Resource Access]
-    E --> H[Message Routing]
-    E --> I[Tool Invocation]
-    E --> J[Data Operations]
-    E --> CPG[Inter-Agent Policy]
-    
-    K[Audit Logger] --> L[Policy Violations]
-    E --> K
+The reasoning loop is **fail-closed** by default. With no policy backend
+configured, `DefaultPolicyGate::new()` denies every `ToolCall` and `Delegate`
+action with the reason `"No policy gate configured (DefaultPolicyGate::new is
+fail-closed; wire OpaPolicyGateBridge or pass --insecure-allow-all)"`. `Respond`
+actions remain allowed so the agent can still answer in text.
+
+For local development only, permissive mode allows every action:
+
+- `symbi up --insecure-allow-all`, or
+- `SYMBI_INSECURE_ALLOW_ALL=1` for `symbi up` and `symbi run`.
+
+The runtime prints a warning banner at startup and logs every action evaluated in
+this mode. [Governed improvement](governed-improvements.md) runs refuse it.
+
+<a id="cedar-policy-engine"></a>
+
+### Cedar policies
+
+[Cedar](https://www.cedarpolicy.com/) is the default policy backend and is
+included in every published binary. `symbi up` and `symbi run` load
+`policies/*.cedar` at startup into a deny-by-default `CedarPolicyGate`. With no
+policy files present, they fall back to the fail-closed default above.
+
+Requests use these names:
+
+| Element | Form |
+|---------|------|
+| Principal | `Agent::"<agent-id>"` (the agent's UUID) |
+| Text response | `Action::"respond"` |
+| Tool call | `Action::"tool_call::<tool-name>"` |
+| Delegation | `Action::"delegate::<target-agent>"` |
+
+For example, to stop every agent from delegating to `billing`:
+
+```cedar
+forbid(
+    principal,
+    action == Action::"delegate::billing",
+    resource
+);
 ```
 
-### Policy Types
+Test a decision without running an agent with `symbi policy evaluate`, which
+reads a tool-call event and reports allow or deny for a policy directory.
+Library users can drop Cedar from `symbi-runtime` with
+`--no-default-features`; the `symbi` binary always includes it.
 
-#### Access Control Policies
-
-Define who can access what resources under which conditions:
-
-```rust
-policy secure_data_access {
-    allow: read(sensitive_data) if (
-        user.clearance >= "secret" &&
-        user.need_to_know.contains(data.classification) &&
-        session.mfa_verified == true
-    )
-    
-    deny: export(data) if data.contains_pii == true
-    
-    require: [
-        user.background_check.current,
-        session.secure_connection,
-        audit_trail = "detailed"
-    ]
-}
-```
-
-#### Data Flow Policies
-
-Control how data moves through the system:
-
-```rust
-policy data_flow_control {
-    allow: transform(data) if (
-        source.classification <= target.classification &&
-        user.transform_permissions.contains(operation.type)
-    )
-    
-    deny: aggregate(datasets) if (
-        any(datasets, |d| d.privacy_level > operation.privacy_budget)
-    )
-    
-    require: differential_privacy for statistical_operations
-}
-```
-
-#### Resource Usage Policies
-
-Manage computational resource allocation:
-
-```rust
-policy resource_governance {
-    allow: allocate(resources) if (
-        user.resource_quota.remaining >= resources.total &&
-        operation.priority <= user.max_priority
-    )
-    
-    deny: long_running_operations if system.maintenance_mode
-    
-    require: supervisor_approval for high_memory_operations
-}
-```
-
-### Policy Evaluation Engine
-
-```rust
-pub trait PolicyEngine {
-    async fn evaluate_policy(
-        &self, 
-        context: PolicyContext, 
-        action: Action
-    ) -> PolicyDecision;
-    
-    async fn register_policy(&self, policy: Policy) -> Result<PolicyId>;
-    async fn update_policy(&self, policy_id: PolicyId, policy: Policy) -> Result<()>;
-}
-
-pub enum PolicyDecision {
-    Allow,
-    Deny { reason: String },
-    AllowWithConditions { conditions: Vec<PolicyCondition> },
-    RequireApproval { approver: String },
-}
-```
-
-### Performance Optimization
-
-**Policy Caching:**
-- Compiled policy evaluation for performance
-- LRU cache for frequent decisions
-- Batch evaluation for bulk operations
-- Sub-millisecond evaluation times
-
-**Incremental Updates:**
-- Real-time policy updates without restart
-- Versioned policy deployment
-- Rollback capabilities for policy errors
-
-### Cedar Policy Engine (`cedar` Feature)
-
-Symbiont integrates the [Cedar policy language](https://www.cedarpolicy.com/) for formal authorization. Cedar enables fine-grained, auditable access control policies that are evaluated at the reasoning loop's policy gate.
-
-**Default-on since v1.14.x:** Cedar ships in the default feature set of `symbi-runtime` and is included in every published binary (crates.io, Docker, GitHub Release tarballs). `symbi up` and `symbi run` auto-wire `CedarPolicyGate` from `policies/*.cedar` files at startup; when at least one policy file is present the gate is constructed with `deny_by_default()` and each `.cedar` file is loaded as a named policy. When no policy files are present, the runtime falls through to the fail-closed `DefaultPolicyGate::new()` (which denies every `ToolCall` and `Delegate` action). To disable Cedar entirely — for builds that pin `OpaPolicyGateBridge` or a custom `ReasoningPolicyGate` — build with `cargo build --no-default-features --features "keychain,vector-lancedb"`.
-
-```bash
-cargo build --features cedar
-```
-
-**Key capabilities:**
-- **Formal verification**: Cedar policies can be statically analyzed for correctness
-- **Fine-grained authorization**: Entity-based access control with hierarchical permissions
-- **Reasoning loop integration**: `CedarPolicyGate` implements the `ReasoningPolicyGate` trait, evaluating each proposed action against Cedar policies before execution
-- **Audit trail**: All Cedar policy decisions are logged with full context
+SDK users can wire `CedarPolicyGate` directly:
 
 ```rust
 use symbi_runtime::reasoning::cedar_gate::CedarPolicyGate;
@@ -470,272 +350,145 @@ let runner = ReasoningLoopRunner::builder()
     .build();
 ```
 
-### Reasoning-Loop Policy Gate Default (post-v1.13.0 audit)
+### Per-surface policy scoping
 
-The reasoning loop in `symbi up` and `symbi run` is **fail-closed** by default. `DefaultPolicyGate::new()` returns `LoopDecision::Deny` for every `ToolCall` and `Delegate` action, with the reason `"No policy gate configured (DefaultPolicyGate::new is fail-closed; wire OpaPolicyGateBridge or pass --insecure-allow-all)"`. `Respond` actions remain allowed so the agent can still produce text output.
+Entry points do not share a threat model: `symbi run` and the HTTP input server
+dispatch real tool calls, `symbi shell` has its own file-editing tools, and the
+`symbi up` chat coordinator runs no tools at all. Policies are therefore layered:
 
-This change closes the gap where the production binary previously hard-coded `DefaultPolicyGate::permissive()` and silently allowed every action — see `SECURITY_AUDIT.md` C2 for the audit trail.
+- `policies/*.cedar`: **shared**, loaded by every surface's gate.
+- `policies/<surface>/*.cedar`: loaded **only** by the surface it names.
 
-Operators have two paths:
+The surface names are `run`, `coordinator`, `http-input`, `managed-cli`, `eval`,
+`shell`, `scheduler` and `mcp-server`. `symbi up` builds one gate per surface, so
+a grant for unattended webhook agents does not reach the operator chat path.
+They share one escalation queue, so held actions reach the same approvers.
 
-1. **Wire a real policy backend** (recommended): construct `CedarPolicyGate`, `OpaPolicyGateBridge`, or your own implementation of the `ReasoningPolicyGate` trait and pass it to the runner.
-2. **Opt into permissive mode for local dev**: pass `--insecure-allow-all` to `symbi up` / `symbi run`, or set `SYMBI_INSECURE_ALLOW_ALL=1`. A multi-line stderr banner is printed every time the runtime starts in this mode, and `tracing::warn!` fires on every evaluated action.
+Reserve the flat directory for rules that apply everywhere, and put anything
+tool-specific under its surface. Mode B reads `policies/managed-cli/`, not
+`policies/run/`: a policy in the wrong directory loads nowhere and looks the same
+as no policy. When a gate falls through to fail-closed, the log names both
+directories it searched.
 
-The legacy `permissive()` constructor was renamed `permissive_for_dev_only()` and marked `#[doc(hidden)]` to discourage incidental use in production code paths.
+### Inline effect policies
 
-#### Per-surface policy scoping (since v1.19.0)
+Agent definitions can carry `policy` blocks that restrict effects independently
+of Cedar. The runtime enforces a fixed subset: `allow` and `deny` rules whose
+selectors are literal strings, string arrays or booleans. Unsupported rules,
+including `require:` and `audit:`, fail the invocation before any provider call.
 
-Every entry point used to load the same flat pile of `policies/*.cedar`, so a `permit` written for one of them silently applied to all of them. Entry points do not share a threat model: `symbi run` and the HTTP input server dispatch real tool calls, `symbi shell` exposes its own file-editing toolset, and the `symbi up` chat coordinator executes no tools at all.
-
-Policies are now layered:
-
-- `policies/*.cedar` — **shared**, loaded by every surface's gate.
-- `policies/<surface>/*.cedar` — loaded **only** by the surface it names.
-
-The surface names are `run`, `coordinator`, `http-input`, `managed-cli`, `eval`, and `shell`. `symbi up` builds one gate per surface (`coordinator` and `http-input`) rather than one shared between them, so a grant intended for unattended webhook agents does not reach the operator chat path, and vice versa. They still share one escalation queue, so held actions reach the same approvers.
-
-Flat files remain global, so no existing deployment changes behaviour until it creates a subdirectory. Reserve the flat directory for rules that genuinely apply everywhere, and put anything tool-specific under its surface. Note that Mode B reads `policies/managed-cli/`, not `policies/run/` — spawning a managed subprocess is a different blast radius from the in-process reasoning loop, and a policy left in the wrong directory is loaded by nothing while looking identical to having written none.
-
-When a gate falls through to fail-closed, the log names both directories it searched.
-
-#### OPA backend transport hardening
-
-When using `OpaPolicyGateBridge` with `SYMBIONT_OPA_URL`, the client **refuses plaintext HTTP to a non-loopback host** and fails closed (denies) — an on-path attacker could otherwise spoof an `allow` decision. Plaintext is permitted only for loopback (a local OPA sidecar) or when `SYMBIONT_OPA_ALLOW_INSECURE=1` is set (local testing only). Set `SYMBIONT_OPA_AUTH_TOKEN` to send a bearer token with each authorization query. Use `https://` for any remote OPA endpoint.
-
-### Inter-Agent Communication Policy
-
-The `CommunicationPolicyGate` enforces authorization rules for all inter-agent communication. Every call through `ask`, `delegate`, `send_to`, `parallel`, or `race` is evaluated against policy rules before execution.
-
-**Rule structure:**
-- **Conditions**: `SenderIs(agent)`, `RecipientIs(agent)`, `Always`, composite `All`/`Any`
-- **Effects**: `Allow` or `Deny { reason }`
-- **Priority**: Rules evaluated highest-priority first; first match wins
-- **Default**: Allow (backward compatible — existing projects work unchanged)
-
-**Policy denial is a hard fail** — the calling agent receives an error through the ORGA loop and can reason about it. All inter-agent messages are cryptographically signed via Ed25519 and encrypted with AES-256-GCM.
-
-Example policy: prevent a worker agent from delegating to other agents:
-```cedar
-forbid(
-    principal == Agent::"worker",
-    action == Action::"delegate",
-    resource
-);
+```symbi
+policy shared {
+    deny: ["shell", "delegate::untrusted"]
+}
 ```
+
+See [inline effect policies](inline-policies.md) for the supported rules and the
+entry points that enforce them.
+
+### OPA backend transport
+
+When using `OpaPolicyGateBridge` with `SYMBIONT_OPA_URL`, the client **refuses
+plaintext HTTP to a non-loopback host** and fails closed (denies), because an
+on-path attacker could otherwise spoof an `allow` decision. Plaintext is
+permitted only for loopback (a local OPA sidecar) or when
+`SYMBIONT_OPA_ALLOW_INSECURE=1` is set (local testing only). Set
+`SYMBIONT_OPA_AUTH_TOKEN` to send a bearer token with each authorization query.
+Use `https://` for any remote OPA endpoint.
+
+### Inter-agent communication
+
+`CommunicationPolicyGate` evaluates every `ask`, `delegate`, `send_to`,
+`parallel` and `race` call before it runs.
+
+- **Conditions:** `SenderIs(agent)`, `RecipientIs(agent)`, `Always`, and composite
+  `All`/`Any`
+- **Effects:** `Allow` or `Deny { reason }`
+- **Priority:** rules are evaluated highest-priority first; the first match wins
+- **Default:** deny. Only the development REPL server opts into a permissive gate.
+
+A denial is returned to the calling agent as an error it can reason about.
+
+Messages on the local bus are signed with Ed25519, using one key per bus
+instance. They are **not encrypted**: the payload travels in plaintext inside the
+process. Remote bus messages carry AgentPin JWTs to identify the sending agent.
 
 ---
 
-## Cryptographic Security
+## Human Approval
 
-### Digital Signatures
+Some calls must not run until a person approves that exact call. A call needs
+approval when its ToolClad manifest requires human approval, or when its tool name
+is listed in `SYMBIONT_REQUIRE_APPROVAL_TOOLS` (comma-separated, read by
+`symbi up`).
 
-All security-relevant operations are cryptographically signed:
+1. The gate holds the call in the shared escalation queue with one deadline.
+2. An approval surface shows the complete request. An expired request cannot
+   be approved and permits no effect.
+3. Approval issues an exact, single-use receipt bound to the prepared call,
+   principal, session and trusted context. Policy evaluation, the receipt check
+   and the required pre-effect audit record still run before dispatch.
 
-**Signature Algorithm:** Ed25519 (RFC 8032)
-- **Key Size:** 256-bit private keys, 256-bit public keys
-- **Signature Size:** 512 bits (64 bytes)
-- **Performance:** 70,000+ signatures/second, 25,000+ verifications/second
+The approval surfaces are:
 
-```rust
-pub struct MessageSignature {
-    pub signature: Vec<u8>,
-    pub algorithm: SignatureAlgorithm,
-    pub public_key: Vec<u8>,
-}
+- `symbi run --approval-terminal [--approval-timeout SECONDS]`, which reads the
+  answer from the controlling terminal, never from a pipe or a worker's stdin
+- The Gate panel in `symbi-shell` (Ctrl+G)
+- The runtime's authenticated approval API
 
-impl AuditEvent {
-    pub fn sign(&mut self, private_key: &PrivateKey) -> Result<()> {
-        let message = self.serialize_for_signing()?;
-        self.signature = private_key.sign(&message);
-        Ok(())
-    }
+Without one, approval-required calls fail closed. The audit record names the
+approver as the local runtime operator's OS account; it does not verify an
+individual. See [approval lifecycle](approval-lifecycle.md) and
+[prepared calls](prepared-calls.md).
 
-    pub fn verify(&self, public_key: &PublicKey) -> bool {
-        let message = self.serialize_for_signing().unwrap();
-        public_key.verify(&message, &self.signature)
-    }
-}
-```
-
-### Key Management
-
-**Key Storage:**
-- Hardware Security Module (HSM) integration
-- Secure enclave support for key protection
-- Key rotation with configurable intervals
-- Distributed key backup and recovery
-
-**Key Hierarchy:**
-- Root signing keys for system operations
-- Per-agent keys for operation signing
-- Ephemeral keys for session encryption
-- External keys for tool verification
-
-> **Planned feature** — The `KeyManager` API shown below is part of the security roadmap and not yet available in the current release. The current implementation provides key utilities via `KeyUtils` in `crypto.rs`.
-
-```rust
-// PLANNED — not yet implemented in the current release
-pub struct KeyManager {
-    hsm: HardwareSecurityModule,
-    key_store: SecureKeyStore,
-    rotation_policy: KeyRotationPolicy,
-}
-
-impl KeyManager {
-    pub async fn generate_agent_keys(&self, agent_id: AgentId) -> Result<KeyPair>;
-    pub async fn rotate_keys(&self, key_id: KeyId) -> Result<KeyPair>;
-    pub async fn revoke_key(&self, key_id: KeyId) -> Result<()>;
-}
-```
-
-### Encryption Standards
-
-**Symmetric Encryption:** AES-256-GCM
-- 256-bit keys with authenticated encryption
-- Unique nonces for each encryption operation
-- Associated data for context binding
-
-**Asymmetric Encryption:** X25519 + ChaCha20-Poly1305
-- Elliptic curve key exchange
-- Stream cipher with authenticated encryption
-- Perfect forward secrecy
-
-**Message Encryption:**
-```rust
-pub fn encrypt_message(
-    plaintext: &[u8], 
-    recipient_public_key: &PublicKey,
-    sender_private_key: &PrivateKey
-) -> Result<EncryptedMessage> {
-    let shared_secret = sender_private_key.diffie_hellman(recipient_public_key);
-    let nonce = generate_random_nonce();
-    let ciphertext = ChaCha20Poly1305::new(&shared_secret)
-        .encrypt(&nonce, plaintext)?;
-    
-    Ok(EncryptedMessage {
-        nonce,
-        ciphertext,
-        sender_public_key: sender_private_key.public_key(),
-    })
-}
-```
+The separate `symbi-approval-relay` crate is a standalone library that races a
+terminal prompt against Slack and accepts whichever answers first. It redacts
+arguments and keeps a plain log. The runtime does not use it, and it adds no
+second-channel check.
 
 ---
 
-## Audit and Compliance
+## Audit
 
-### Cryptographic Audit Trail
+### Protected run journal
 
-Two subsystems keep a signed, hash-chained record: the critic audit chain
-(`crates/runtime/src/reasoning/critic_audit.rs`, verified with `verify_chain` /
-`verify_chain_anchored`) and session transcripts
-(`crates/runtime/src/session/transcript.rs`). The structure below describes those
-chains.
+Ordinary and managed `symbi run`, HTTP reasoning requests, scheduled ORGA runs,
+the MCP `invoke_agent` route, coordinator chat and chat-platform responses write a
+protected journal under `.symbiont/governed/`. Each record is signed with Ed25519,
+durably appended and hash-chained, and records bound to an invocation carry its
+run ID. The CLI prints the run ID, journal path and public key before inference.
+If the journal cannot be opened or a required record cannot be written, the run
+stops before further effects.
 
-The branch also adds required protected run journals for ordinary/managed CLI,
-HTTP, scheduled ORGA and default DSL `reason()`/`tool_call()` execution. These are
-private, durably appended, Ed25519-signed and hash-chained; invocation-bound
-records include the run ID. See [run audit](run-audit.md) for the actual format,
-key custody, verification and incomplete terminal outcomes.
+Verify a run later with the public key and run ID you kept:
 
-This remains short of a system-wide audit log. The underlying `JournalWriter`
-interface still permits a buffered in-memory writer on other paths or explicit
-SDK injection; delegated internal journals are not all surfaced to the operator.
-Direct LLM/composition and other shell reasoning paths still need migration. The
-illustrative event structure below describes the critic/transcript chains, not
-the protected run journal's wire format.
-
-An event in those chains looks like:
-
-```rust
-pub struct AuditEvent {
-    pub event_id: Uuid,
-    pub timestamp: SystemTime,
-    pub agent_id: AgentId,
-    pub event_type: AuditEventType,
-    pub details: serde_json::Value,
-    pub signature: Ed25519Signature,
-    pub previous_hash: Hash,
-    pub event_hash: Hash,
-}
+```bash
+symbi audit inspect .symbiont/governed/<journal> --public-key <HEX> --run-id <UUID>
 ```
 
-**Audit Event Types:**
-- Agent lifecycle events (creation, termination)
-- Policy evaluation decisions
-- Resource allocation and usage
-- Message sending and routing
-- External tool invocations
-- Security violations and alerts
+It reports incomplete or unknown outcomes without replaying any work. Protected
+journals currently require Unix. See [run audit](run-audit.md) for the format,
+key custody and coverage limits.
 
-### Hash Chaining
+The SDK's `ReasoningLoopRunner::builder()` requires an explicit journal.
+`BufferedJournal` is for tests and display only and provides no durability.
 
-Events are linked in an immutable chain:
+### Other signed records
 
-```rust
-impl AuditChain {
-    pub fn append_event(&mut self, mut event: AuditEvent) -> Result<()> {
-        event.previous_hash = self.last_hash;
-        event.event_hash = self.calculate_event_hash(&event);
-        event.sign(&self.signing_key)?;
-        
-        self.events.push(event.clone());
-        self.last_hash = event.event_hash;
-        
-        self.verify_chain_integrity()?;
-        Ok(())
-    }
-    
-    pub fn verify_integrity(&self) -> Result<bool> {
-        for (i, event) in self.events.iter().enumerate() {
-            // Verify signature
-            if !event.verify(&self.public_key) {
-                return Ok(false);
-            }
-            
-            // Verify hash chain
-            if i > 0 && event.previous_hash != self.events[i-1].event_hash {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-}
-```
+- The critic audit chain (`reasoning/critic_audit.rs`) is a signed, hash-chained
+  library type that shipped entry points do not use.
+- Session transcripts are signed and hash-chained but need the off-by-default
+  `session` feature.
 
 ---
 
-## Human Approval Relay (`symbi-approval-relay`)
+## Runtime API Authentication
 
-When a policy decision returns `require: approval`, the action blocks until a human reviewer either approves or denies it. `symbi-approval-relay` is the crate that carries those requests to a human and the decision back, while keeping both hops auditable.
-
-### Dual-channel design
-
-The relay is **dual-channel** by design: every approval round-trips through two independent paths, and both must agree before the runtime unblocks the action.
-
-- **Primary channel** — an interactive surface for the reviewer (chat adapter, web UI, CLI prompt). This is where the reviewer reads the request and decides.
-- **Attestation channel** — an independent verification path (for example a signed callback, a second operator, or an out-of-band confirmation). The runtime will not unblock on a primary-channel approval alone.
-
-This structure defeats the single-channel compromise case — an attacker who seizes the primary channel still cannot grant approvals, because the attestation channel doesn't share trust with it.
-
-### What the relay carries
-
-Every approval request in flight carries:
-- The agent identity (AgentPin-anchored) and the policy decision that triggered the request
-- The full action context — tool invocation, resource, arguments — hashed so reviewers can confirm they approved *this* action and not a swapped one
-- A deadline after which the request auto-denies
-- Correlation IDs so the audit trail ties the two channels' decisions back to a single action
-
-Approvals and denials are recorded in the same cryptographically tamper-evident audit chain as every other runtime decision. A human saying "yes" is a decision in the log, not a bypass of it.
-
-### Where it's used
-
-- Cedar policies that emit `RequireApproval { approver: "..." }` verdicts
-- Destructive or high-privilege tool calls gated by ToolClad `approval` hooks
-- Scheduled jobs configured with `one_shot = true` plus an approval policy
-- Any DSL `policy` block that names `require: <role>_approval`
-
-If no relay is configured, approval-gated actions fail closed — they're denied, not silently allowed.
+`symbi up --api-keys-file PATH` protects `/api/v1/*` with a key store. Create keys
+with `symbi api-key create KEY_ID --file PATH`. The command prints the key once,
+and only its Argon2 hash is written to the file, a JSON store kept at mode `0600`. The
+legacy single `SYMBIONT_API_TOKEN` still works but is deprecated and logs a
+warning.
 
 ---
 
@@ -743,14 +496,12 @@ If no relay is configured, approval-gated actions fail closed — they're denied
 
 Symbiont provides two complementary layers for tool security:
 
-- **SchemaPin** — cryptographic verification of MCP tool schemas (identity and integrity)
-- **[ToolClad](/toolclad)** — declarative tool contracts with argument validation, scope enforcement, injection prevention, and Cedar policy generation
+- **SchemaPin**: cryptographic verification of MCP tool schemas (identity and integrity)
+- **[ToolClad](toolclad.md)**: declarative tool contracts with argument validation, scope enforcement, injection prevention, and Cedar policy generation
 
 ToolClad governs *how* tools execute (input validation, scope boundaries, evidence capture). SchemaPin governs *whether* to trust a tool's identity (signature verification, key pinning).
 
-### SchemaPin Verification Process
-
-External tools are verified using cryptographic signatures:
+### SchemaPin verification
 
 ```mermaid
 sequenceDiagram
@@ -768,103 +519,33 @@ sequenceDiagram
     Runtime-->>Agent: Allow/Deny Tool Use
 ```
 
-> SchemaPin verification is purely cryptographic — signature validation and key pinning (TOFU). It performs no AI or human review of tool behavior; that is a separate, planned capability described under [AI-Driven Tool Review](#ai-driven-tool-review).
+MCP schema verification is **enforced by default**
+(`enforce_mcp_verification = true`), including the SDK's `call_tool`. A missing
+key or unsigned schema blocks invocation. A server entry can provision its key
+with `public_key_pem`; otherwise the key is pinned in the local key store on first
+use (TOFU). Local development can opt out with
+`ToolCladExecutor::with_mcp_verification(false)`; production rejects the opt-out.
+See [MCP tools](mcp-tools.md#verification-and-local-development).
 
-### Trust-On-First-Use (TOFU)
+Verification is purely cryptographic. It does not review what a tool does.
 
-**Key Pinning Process:**
-1. First encounter with a tool provider
-2. Verify provider's public key through external channels
-3. Pin the public key in local trust store
-4. Use pinned key for all future verifications
+Separately, `symbi schemapin pin` and `symbi schemapin verify` pin and check the
+hash of each MCP server's entry in `.mcp.json`, for use in session-start hooks.
 
-> **Planned feature** — The `TOFUKeyStore` API shown below is part of the security roadmap and not yet available in the current release.
+### Governed Blob broker
 
-```rust
-// PLANNED — not yet implemented in the current release
-pub struct TOFUKeyStore {
-    pinned_keys: HashMap<ProviderId, PinnedKey>,
-    trust_policies: Vec<TrustPolicy>,
-}
+The [Blob](mcp-tools.md#blob-task-handoffs) integration exposes only Blob's five
+storage tools through a runtime-owned connection to a local daemon. The runtime
+fixes the endpoint and scoped token before Cedar authorization and verifies Blob's
+SchemaPin signature; this verification cannot be disabled. No daemon credential,
+locker mount or host process reaches a sandbox worker. Stored content remains
+untrusted input.
 
-impl TOFUKeyStore {
-    pub async fn pin_key(&mut self, provider: ProviderId, key: PublicKey) -> Result<()> {
-        if self.pinned_keys.contains_key(&provider) {
-            return Err("Key already pinned for provider");
-        }
+### Outbound HTTP
 
-        self.pinned_keys.insert(provider, PinnedKey {
-            public_key: key,
-            pinned_at: SystemTime::now(),
-            trust_level: TrustLevel::Unverified,
-        });
-
-        Ok(())
-    }
-
-    pub fn verify_tool(&self, tool: &MCPTool) -> VerificationResult {
-        if let Some(pinned_key) = self.pinned_keys.get(&tool.provider_id) {
-            if pinned_key.public_key.verify(&tool.schema_hash, &tool.signature) {
-                VerificationResult::Trusted
-            } else {
-                VerificationResult::SignatureInvalid
-            }
-        } else {
-            VerificationResult::UnknownProvider
-        }
-    }
-}
-```
-
-### AI-Driven Tool Review
-
-Automated security analysis before tool approval:
-
-**Analysis Components:**
-- **Vulnerability Detection**: Pattern matching against known vulnerability signatures
-- **Malicious Code Detection**: ML-based malicious behavior identification
-- **Resource Usage Analysis**: Assessment of computational resource requirements
-- **Privacy Impact Assessment**: Data handling and privacy implications
-
-> **Planned feature** — The `SecurityAnalyzer` API shown below is part of the security roadmap and not yet available in the current release.
-
-```rust
-// PLANNED — not yet implemented in the current release
-pub struct SecurityAnalyzer {
-    vulnerability_patterns: VulnerabilityDatabase,
-    ml_detector: MaliciousCodeDetector,
-    resource_analyzer: ResourceAnalyzer,
-    privacy_assessor: PrivacyAssessor,
-}
-
-impl SecurityAnalyzer {
-    pub async fn analyze_tool(&self, tool: &MCPTool) -> SecurityAnalysis {
-        let mut findings = Vec::new();
-
-        // Vulnerability pattern matching
-        findings.extend(self.vulnerability_patterns.scan(&tool.schema));
-
-        // ML-based detection
-        let ml_result = self.ml_detector.analyze(&tool.schema).await?;
-        findings.extend(ml_result.findings);
-
-        // Resource usage analysis
-        let resource_risk = self.resource_analyzer.assess(&tool.schema);
-
-        // Privacy impact assessment
-        let privacy_impact = self.privacy_assessor.evaluate(&tool.schema);
-
-        SecurityAnalysis {
-            tool_id: tool.id.clone(),
-            risk_score: calculate_risk_score(&findings),
-            findings,
-            resource_requirements: resource_risk,
-            privacy_impact,
-            recommendation: self.generate_recommendation(&findings),
-        }
-    }
-}
-```
+Governed HTTP tools reach the network only through operator-owned
+[outbound capabilities](outbound-capabilities.md), which bind each tool to a named
+operation, destination, credential source and lifetime.
 
 ---
 
@@ -1013,7 +694,8 @@ the built-in rules always remain active.
 
 ## Invisible-Character Sanitization (`symbi-invis-strip`)
 
-`symbi-invis-strip` is a zero-dependency utility crate used across the runtime to strip characters that render as nothing but change meaning — the classic payload for prompt-injection and policy-evasion attacks.
+`symbi-invis-strip` is a zero-dependency crate that strips characters which
+render as nothing but change meaning, a common carrier for prompt injection.
 
 ### What it removes
 
@@ -1028,365 +710,123 @@ the built-in rules always remain active.
 
 ### Where it runs
 
-- Inbound chat and webhook payloads — before they reach the orchestrator
-- Tool-call arguments — before they reach Cedar evaluation
-- Skill and agent DSL content — before the scanner and parser
+The runtime calls it in one place: values of the ToolClad `agent_summary`
+argument type. It is a best-effort cleanup there, not a load-bearing control.
+Chat input, webhook payloads, other tool arguments and skill content are not
+stripped; rely on policy, argument validation and the skill scanner for those.
 
-### Optional markup stripping
-
-The opt-in `sanitize_field_with_markup` variant additionally removes:
-- `<!-- ... -->` HTML comments
-- Triple-backtick fenced code blocks
-
-Markup stripping is appropriate for surfaces where renderer-hidden markup has no legitimate use — for example, short policy rationale fields or display-only metadata. It is **not** applied to fields that legitimately carry markdown or code (like agent source, policy bodies, or tool outputs).
+The opt-in `sanitize_field_with_markup` variant also removes `<!-- ... -->` HTML
+comments and fenced code blocks. Use it only for fields where hidden markup has
+no legitimate use.
 
 ---
 
 ## Cedar Policy Linter
 
-`.github/scripts/lint-cedar-policies.py` is a static analysis pass that runs on every `.cedar` file in the repository. It catches a class of attack where a malicious (or compromised) authoring flow writes a policy that *looks* correct but contains characters that produce a different authorization decision than the reviewer expects.
+`.github/scripts/lint-cedar-policies.py` checks `.cedar` files for policies that
+*look* correct but contain characters that change the decision.
 
-### What it catches
+- **Homoglyphs** in action and principal literals, such as Cyrillic `а` (U+0430)
+  in place of Latin `a`. Resource names are not checked.
+- **Invisible control characters** inside identifiers, string literals or between
+  tokens.
 
-- **Homoglyph identifiers** — Cyrillic `а` (U+0430) masquerading as Latin `a`, Greek `ο` (U+03BF) as Latin `o`, and similar lookalikes in principal/action/resource names.
-- **Invisible control characters** inside identifiers, string literals, or between tokens.
-
-### Where it runs
-
-- **Pre-commit hook** — blocks commits that introduce either class of issue.
-- **CI** — the same check is a required test job, so commits that bypass the hook (via `--no-verify`) still fail CI.
-
-Combined with `symbi-invis-strip` on the data path, the linter closes the authoring-path vector: invisible tricks can't enter the repo, and any that slip through at runtime are stripped before policy evaluation.
+The `test` CI workflow runs it on every change. `scripts/pre-commit` runs the
+same check locally once you install it as a Git hook.
 
 ---
 
-## Network Security
+## Network Controls
 
-### Secure Communication
-
-**Transport Layer Security:**
-- TLS 1.3 for all external communications
-- Mutual TLS (mTLS) for service-to-service communication
-- Certificate pinning for known services
-- Perfect forward secrecy
-
-**Message-Level Security:**
-- End-to-end encryption for agent messages
-- Message authentication codes (MAC)
-- Replay attack prevention with timestamps
-- Message ordering guarantees
-
-```rust
-pub struct SecureChannel {
-    encryption_key: [u8; 32],
-    mac_key: [u8; 32],
-    send_counter: AtomicU64,
-    recv_counter: AtomicU64,
-}
-
-impl SecureChannel {
-    pub fn encrypt_message(&self, plaintext: &[u8]) -> Result<EncryptedMessage> {
-        let counter = self.send_counter.fetch_add(1, Ordering::SeqCst);
-        let nonce = self.generate_nonce(counter);
-
-        let ciphertext = ChaCha20Poly1305::new(&self.encryption_key)
-            .encrypt(&nonce, plaintext)?;
-
-        let mac = Hmac::<Sha256>::new_from_slice(&self.mac_key)?
-            .chain_update(&ciphertext)
-            .chain_update(&counter.to_le_bytes())
-            .finalize()
-            .into_bytes();
-
-        Ok(EncryptedMessage {
-            nonce: nonce.to_vec(),
-            ciphertext,
-            sender_public_key: self.local_public_key(),
-        })
-    }
-}
-```
-
-### Network Isolation
-
-**Sandbox Network Control:**
-- No network access by default
-- Explicit allow-list for external connections
-- Traffic monitoring and anomaly detection
-- DNS filtering and validation
-
-**Network Policies:**
-```yaml
-network_policy:
-  default_action: "deny"
-  allowed_destinations:
-    - domain: "api.openai.com"
-      ports: [443]
-      protocol: "https"
-    - ip_range: "10.0.0.0/8"
-      ports: [6333]  # Qdrant (only needed if using optional Qdrant backend)
-      protocol: "http"
-  
-  monitoring:
-    log_all_connections: true
-    detect_anomalies: true
-    rate_limiting: true
-```
+- **Sandboxes:** Docker and gVisor start with `network_mode = "none"`; Landlock
+  denies new sockets by default (`require_network = true`). Production refuses
+  Docker bridge networking and Landlock `require_network = false`.
+- **Outbound requests** go through governed HTTP tools and
+  [outbound capabilities](outbound-capabilities.md).
+- **SSRF guard:** URLs from users or manifests are checked by `net_guard`, which
+  rejects non-HTTP schemes, loopback, private, link-local and cloud-metadata
+  addresses. The check is lexical; it does not resolve DNS, so it does not stop
+  DNS rebinding.
+- **TLS:** the runtime API serves plain HTTP. Terminate TLS in a reverse proxy in
+  front of `symbi up`. The OPA client refuses remote plaintext, as described
+  above.
 
 ---
 
-## Incident Response
+## Cryptography
 
-### Security Event Detection
+| Use | Algorithm |
+|-----|-----------|
+| Protected run journals | Ed25519 signatures over a SHA-256 hash chain |
+| Local inter-agent messages | Ed25519 signatures, one key per bus; not encrypted |
+| Skill signatures, SchemaPin, AgentPin | ECDSA P-256 with SHA-256 (ES256) |
+| API keys at rest | Argon2 hashes |
+| Release artifacts | Sigstore cosign keyless signatures; see [release verification](release-verification.md) |
 
-**Automated Detection:**
-- Policy violation monitoring
-- Anomalous behavior detection
-- Resource usage anomalies
-- Failed authentication tracking
-
-**Alert Classification:**
-```rust
-pub enum ViolationSeverity {
-    Info,       // Normal security events
-    Warning,    // Minor policy violations
-    Error,      // Confirmed security issues
-    Critical,   // Active security breaches
-}
-
-pub struct SecurityEvent {
-    pub id: Uuid,
-    pub timestamp: SystemTime,
-    pub severity: ViolationSeverity,
-    pub category: SecurityEventCategory,
-    pub description: String,
-    pub affected_components: Vec<ComponentId>,
-    pub recommended_actions: Vec<String>,
-}
-```
-
-### Incident Response Workflow
-
-```mermaid
-graph TB
-    A[Security Event] --> B[Event Classification]
-    B --> C{Severity Level}
-    
-    C -->|Info/Low| D[Log Event]
-    C -->|Medium| E[Alert Security Team]
-    C -->|High| F[Automatic Mitigation]
-    C -->|Critical| G[Emergency Response]
-    
-    F --> H[Isolate Affected Components]
-    F --> I[Revoke Compromised Credentials]
-    F --> J[Preserve Evidence]
-    
-    G --> H
-    G --> K[Notify Leadership]
-    G --> L[External Incident Response]
-```
-
-### Recovery Procedures
-
-**Automated Recovery:**
-- Agent restart with clean state
-- Key rotation for compromised credentials
-- Policy updates to prevent recurrence
-- System health verification
-
-**Manual Recovery:**
-- Forensic analysis of security events
-- Root cause analysis and remediation
-- Security control updates
-- Incident documentation and lessons learned
+Runtime keys come from an environment variable, a file or the OS keychain.
+Secrets can also come from HashiCorp Vault or OpenBao. The `fips` feature routes
+cryptographic operations through `aws-lc-rs` in FIPS mode.
 
 ---
 
-## Security Best Practices
+## Deployment
 
-### Development Guidelines
+### Production mode
 
-1. **Secure by Default**: All security features enabled by default
-2. **Principle of Least Privilege**: Minimal permissions for all operations
-3. **Defense in Depth**: Multiple security layers with redundancy
-4. **Fail Securely**: Security failures should deny access, not grant it
-5. **Audit Everything**: Complete logging of security-relevant operations
+Set `SYMBIONT_ENV=production` for production deployments. Unknown values are
+refused rather than treated as development. Production mode refuses, among other
+things:
 
-### Deployment Security
+- Development host (`none`) execution
+- Docker bridge networking and Landlock `require_network = false`
+- Disabling MCP schema verification
 
-**Environment Hardening:**
-```bash
-# Disable unnecessary services
-systemctl disable cups bluetooth
+### Environment variables
 
-# Kernel hardening
-echo "kernel.dmesg_restrict=1" >> /etc/sysctl.conf
-echo "kernel.kptr_restrict=2" >> /etc/sysctl.conf
+| Variable | Effect |
+|----------|--------|
+| `SYMBIONT_ENV` | `production`/`prod`, `staging`, `development` (default) or `test` |
+| `SYMBIONT_ALLOW_UNISOLATED` | `1` permits the `none` tier outside production |
+| `SYMBI_INSECURE_ALLOW_ALL` | `1` enables permissive policy mode (development only) |
+| `SYMBIONT_REQUIRE_APPROVAL_TOOLS` | Comma-separated tool names that need human approval in `symbi up` |
+| `SYMBIONT_OPA_URL`, `SYMBIONT_OPA_AUTH_TOKEN`, `SYMBIONT_OPA_ALLOW_INSECURE` | OPA backend location, bearer token and loopback-only plaintext override |
+| `SYMBIONT_SANDBOX_SUPERVISOR`, `SYMBIONT_SANDBOX_STATE_DIR` | Sandbox supervisor binary and shared state directory |
+| `SYMBIONT_API_TOKEN` | Legacy runtime API token; deprecated in favor of `--api-keys-file` |
 
-# File system security
-mount -o remount,nodev,nosuid,noexec /tmp
-```
+### Container image
 
-**Container Security:**
-```dockerfile
-# Use minimal base image
-FROM scratch
-COPY --from=builder /app/symbiont /bin/symbiont
-
-# Run as non-root user
-USER 1000:1000
-
-# Set security options
-LABEL security.no-new-privileges=true
-```
-
-### Operational Security
-
-**Monitoring Checklist:**
-- [ ] Real-time security event monitoring
-- [ ] Policy violation tracking
-- [ ] Resource usage anomaly detection
-- [ ] Failed authentication monitoring
-- [ ] Certificate expiration tracking
-
-**Maintenance Procedures:**
-- Regular security updates and patches
-- Key rotation on schedule
-- Policy review and updates
-- Security audit and penetration testing
-- Incident response plan testing
+The published image is based on `debian:bookworm-slim`, installs
+`/usr/local/bin/symbi` and runs as the unprivileged `symbi` user. See
+[Docker](docker.md) for tags and compose examples.
 
 ---
 
-## Security Configuration
+## Vulnerability Reporting and Support
 
-### Environment Variables
-
-```bash
-# Cryptographic settings
-export SYMBIONT_CRYPTO_PROVIDER=ring
-export SYMBIONT_KEY_STORE_TYPE=hsm
-export SYMBIONT_HSM_CONFIG_PATH=/etc/symbiont/hsm.conf
-
-# Audit settings
-export SYMBIONT_AUDIT_ENABLED=true
-export SYMBIONT_AUDIT_STORAGE=/var/audit/symbiont
-export SYMBIONT_AUDIT_RETENTION_DAYS=2555  # 7 years
-
-# Security policies
-export SYMBIONT_POLICY_ENFORCEMENT=strict
-export SYMBIONT_DEFAULT_SANDBOX_TIER=gvisor
-export SYMBIONT_TOFU_ENABLED=true
-```
-
-### Security Configuration File
-
-```toml
-[security]
-# Cryptographic settings
-crypto_provider = "ring"
-signature_algorithm = "ed25519"
-encryption_algorithm = "chacha20_poly1305"
-
-# Key management
-key_rotation_interval_days = 90
-hsm_enabled = true
-hsm_config_path = "/etc/symbiont/hsm.conf"
-
-# Audit settings
-audit_enabled = true
-audit_storage_path = "/var/audit/symbiont"
-audit_retention_days = 2555
-audit_compression = true
-
-# Sandbox security
-default_sandbox_tier = "gvisor"
-sandbox_escape_detection = true
-resource_limit_enforcement = "strict"
-
-# Network security
-tls_min_version = "1.3"
-certificate_pinning = true
-network_isolation = true
-
-# Policy enforcement
-policy_enforcement_mode = "strict"
-policy_violation_action = "deny_and_alert"
-emergency_override_enabled = false
-
-[tofu]
-enabled = true
-key_verification_required = true
-trust_on_first_use_timeout_hours = 24
-automatic_key_pinning = false
-```
+Report vulnerabilities privately to security@thirdkey.ai, not in a public issue.
+3.0.x receives security fixes. 2.0.x receives critical fixes to Symbiont's own code
+until 2027-01-31. See
+[SECURITY.md](https://github.com/ThirdKeyAI/Symbiont/blob/main/SECURITY.md) for
+response times and the disclosure policy, and
+[release verification](release-verification.md) to check a binary's provenance.
 
 ---
 
-## Security Metrics
+## Not Implemented
 
-### Key Performance Indicators
+The runtime does **not** currently provide:
 
-**Security Operations:**
-- Policy evaluation latency: <1ms average
-- Audit event generation rate: 10,000+ events/second
-- Security incident response time: <5 minutes
-- Cryptographic operation throughput: 70,000+ ops/second
-
-**Compliance Metrics:**
-- Policy compliance rate: >99.9%
-- Audit trail integrity: chain verification detects any reordering, mutation, or
-  tail truncation of the critic audit chain and session transcripts (see
-  [Cryptographic Audit Trail](#cryptographic-audit-trail) for what is and is not
-  covered)
-- Security event false positive rate: <1%
-- Incident resolution time: <24 hours
-
-**Risk Assessment:**
-- Vulnerability patching time: <48 hours
-- Security control effectiveness: >95%
-- Threat detection accuracy: >99%
-- Recovery time objective: <1 hour
-
----
-
-## Future Enhancements
-
-### Advanced Cryptography
-
-**Post-Quantum Cryptography:**
-- NIST-approved post-quantum algorithms
-- Hybrid classical/post-quantum schemes
-- Migration planning for quantum threats
-
-**Homomorphic Encryption:**
-- Privacy-preserving computation on encrypted data
-- CKKS scheme for approximate arithmetic
-- Integration with machine learning workflows
-
-**Zero-Knowledge Proofs:**
-- zk-SNARKs for computation verification
-- Privacy-preserving authentication
-- Compliance proof generation
-
-### AI-Enhanced Security
-
-**Behavior Analysis:**
-- Machine learning for anomaly detection
-- Predictive security analytics
-- Adaptive threat response
-
-**Automated Response:**
-- Self-healing security controls
-- Dynamic policy generation
-- Intelligent incident classification
+- HSM-backed keys, key rotation or encrypted inter-agent messages
+- TLS termination, mutual TLS or certificate pinning in the runtime API
+- Automated incident detection, classification or response
+- AI review of tool behavior before use
+- Post-quantum cryptography
 
 ---
 
 ## Next Steps
 
-- **[Contributing](/contributing)** - Security development guidelines
-- **[Runtime Architecture](/runtime-architecture)** - Technical implementation details
-- **[API Reference](/api-reference)** - Security API documentation
-
-The Symbiont security model provides enterprise-grade protection suitable for regulated industries and high-assurance environments. Its layered approach ensures robust protection against evolving threats while maintaining operational efficiency.
+- **[Security controls and evidence](security/README.md)**: the control catalog
+- **[Containment guide](containment-branch-guide.md)**: which paths each boundary covers
+- **[Runtime architecture](runtime-architecture.md)**: how the components fit together
+- **[Contributing](contributing.md)**: security development guidelines

@@ -7,13 +7,14 @@ Symbiont has two supported release lines.
 | Version | Status | Security fixes |
 |---------|--------|----------------|
 | 3.0.x | Current release line and default install | Yes |
-| 2.0.x | Supported for existing deployments | Yes, as 2.0.x patch releases |
+| 2.0.x | Support ends 2027-01-31 | Critical fixes to Symbiont code only, until 2027-01-31 |
 | < 2.0 | Not supported | No |
 
-Start new deployments on 3.0. Existing 2.0 deployments can stay on 2.0 while
-they plan the upgrade. Security fixes are made on main for 3.0 and backported
-to 2.0 when the affected code exists there. When 2.0 support is due to end,
-the date will be announced on this page in advance.
+Start new deployments on 3.0 and upgrade 2.0 deployments before 2027-01-31.
+2.0.1 contains dependency advisories that are fixed only in 3.0.x, because each
+fix needs a major dependency upgrade; they will not be backported. Until
+2027-01-31, a critical vulnerability in Symbiont's own code that also affects
+2.0 is fixed in a 2.0.x patch release. After that date 2.0 receives no fixes.
 
 This document describes the **3.0** runtime contract. The outbound
 capabilities and registered Landlock selection described here are new in 3.0

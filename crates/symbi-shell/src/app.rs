@@ -1367,7 +1367,7 @@ impl App {
         self.policy_hint_shown = true;
         self.output.push(OutputEntry {
             source: EntrySource::Meta,
-            content: "Note: no policies/shell/orchestrator.cedar found, so the policy gate fails closed and tool calls are denied. Create that file to grant tools (e.g. read_file, search). See docs/shell-agent-orchestration.md.".to_string(),
+            content: "Note: no policies/shell/orchestrator.cedar found, so the policy gate fails closed and tool calls are denied. Create that file to grant tools (e.g. read_file, search). See https://docs.symbiont.dev/symbi-shell/#agent-orchestration".to_string(),
         });
     }
 

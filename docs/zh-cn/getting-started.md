@@ -40,6 +40,26 @@
 
 > **注意：** 向量搜索已内置。Symbi 自带 [LanceDB](https://lancedb.com/) 作为嵌入式向量数据库——无需外部服务。
 
+<a id="platform-support"></a>
+
+### 平台支持
+
+Linux 是参考平台。macOS 和 Windows 二进制文件会在每次发布时编译，但 CI 仅在 Linux 上运行测试套件（包括所有沙箱测试）。
+
+| 能力 | Linux | macOS (ARM64) |
+|------|-------|---------------|
+| `landlock`（原生工作进程） | 支持，需要 Landlock ABI 6+ | 不支持 |
+| `tier1`（Docker） | 支持 | 支持，需要正在运行的 Docker 守护进程 |
+| `tier2`（gVisor） | 支持，需要 `runsc` | 不支持 |
+| `tier3`（Firecracker） | 支持，需要 `/dev/kvm` | 不支持 |
+| `tier0`（无沙箱，仅供开发使用） | 支持 | 支持 |
+| [源码查询](/source-queries)、[文件系统授权](/filesystem-grants)和[文件发布恢复](/file-publication-recovery)（英文） | 支持 | 不支持 |
+| 使用 Landlock 的 `dev-agent` 配置文件 | 支持 | 不支持 |
+
+**macOS：** 请保留默认的 `tier1`，智能体命令将通过 Docker 在 Linux 容器中运行。没有 macOS 原生沙箱。选择 `landlock` 的项目会被 `symbi doctor` 拒绝，校验命令时也会被拒绝；不会回退到不受限制的主机执行。源码查询、文件系统授权和文件发布恢复依赖仅限 Linux 的文件代理（file broker），因此在任何层级都不可用。策略评估、审批和审计日志不依赖沙箱后端，也不包含仅限 Linux 的代码。
+
+**Windows：** 不支持受治理执行。`symbi run`、已注册的 HTTP 智能体运行、定时智能体运行、审计日志以及容器监管都需要 Unix。
+
 ---
 
 ## 安装
@@ -63,7 +83,7 @@ symbi --version
 
 脚本需要 Bash、`curl` 或 `wget`、`tar`，以及 `sha256sum` 或 `shasum`。清单条目缺失、匹配不唯一或校验和错误时，会停止安装。
 
-仓库安装脚本使用 `sha256sum` 或 `shasum`，在解压前验证 HTTPS 发布清单中的 SHA-256 校验和。它将最新版本安装到 `~/.symbi/bin`，但不执行独立的 Sigstore 身份验证。若需更改安装根目录，请为 `bash` 进程设置 `SYMBI_INSTALL_DIR`。要固定版本，请手动下载指定版本。
+仓库安装脚本使用 `sha256sum` 或 `shasum`，在解压前验证 HTTPS 发布清单中的 SHA-256 校验和。它将最新版本安装到 `~/.symbi/bin`，但不执行独立的 Sigstore 身份验证。安装脚本只安装二进制文件：不会修改 shell 配置文件，也不会创建项目文件或生成令牌。如需长期生效，请将上面的 `PATH` 行加入 shell 配置文件。若需更改安装根目录，请为 `bash` 进程设置 `SYMBI_INSTALL_DIR`。要固定版本，请手动下载指定版本。
 
 手动下载支持 Linux x86_64/ARM64、macOS ARM64 和 Windows x86_64。Windows 请使用 ZIP 压缩包。将二进制文件加入 `PATH` 前，请按[发布验证指南](release-verification.md)完成验证。
 
@@ -145,9 +165,12 @@ docker run --rm symbi:latest mcp --help
 
 在配置任何模型提供方之前，有两项功能可以离线运行。二者都展示了 Symbiont 的实际能力，建议从这里开始。
 
+以下命令在新建的临时目录中运行，因此不会向当前目录写入任何内容；运行 `cd -` 可返回原目录。
+
 **定义一个工具并进行试运行。** 参数类型、作用域限制和注入检查都会在任何内容执行之前强制生效：
 
 ```bash
+cd "$(mktemp -d)"
 symbi tools init greet
 symbi tools validate
 symbi tools test greet --arg target=example
@@ -270,7 +293,10 @@ symbi run <agent-name-or-file> --input <json>
 ```bash
 symbi run assistant -i 'Summarize this document'
 symbi run agents/recon.symbi -i '{"target": "10.0.1.5"}' --max-iterations 5
+symbi run assistant -i 'Summarize this document' --model claude-haiku-5-5
 ```
+
+`--model` 为本次运行的推理调用指定模型，取代提供商配置的模型，运行日志会记录该选择。
 
 工具命令、解析器、MCP 和 PTY 执行都需要所选的容器后端、一个包含所声明可执行文件
 的已缓存镜像，以及显式的数据挂载。后端不可用时不能回退到主机执行。所选的智能体
@@ -538,7 +564,7 @@ cd crates/runtime && cargo run --example context_example
 | `orga-adaptive` | 高级推理原语 | 否 |
 | `cron` | 持久化 cron 调度 | 否 |
 | `cli-executor` | 受治理的 AI CLI 子进程（Claude Code 等）—— 模式 B | 是 |
-| `native-sandbox` | 原生进程沙箱 | 否 |
+| `native-sandbox` | 为本地调试直接在主机上运行工具。不提供任何隔离，且仅能在调试构建中编译；如需隔离的原生工作进程，请使用 [Landlock](/landlock-development/) | 否 |
 | `metrics` | OpenTelemetry 指标/追踪 | 否 |
 | `mcp-client` | 基于 MCP、通过 stdio 的 ToolClad 工具执行（经 SchemaPin 验证） | No |
 | `toolclad-browser` | 浏览器（CDP）ToolClad 后端 — 仅为占位接口，在 CDP 后端就绪前会明确返回错误 | No |

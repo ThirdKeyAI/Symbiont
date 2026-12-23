@@ -186,10 +186,16 @@ symbi --help
 
 The repository installer selects the versioned archive from the release checksum
 manifest and verifies its SHA-256 before extraction, using `sha256sum` or macOS's
-`shasum`. Set `SYMBI_INSTALL_DIR` on the `bash` process to choose another installation
-root. For a pinned version or signature verification, use the
+`shasum`. It only installs the binary: it does not edit your shell profile, create
+project files or generate tokens. Set `SYMBI_INSTALL_DIR` on the `bash` process to
+choose another installation root. For a pinned version or signature verification, use the
 [manual release verification guide](docs/release-verification.md). Docker and
 [building from source](#build-from-source) are also available.
+
+Sandboxing depends on the host. On macOS, agents run under the Docker tier
+(`tier1`); Landlock, gVisor, Firecracker and the file broker features need Linux.
+Governed execution is not supported on Windows. See
+[platform support](docs/getting-started.md#platform-support).
 
 Already have a Rust toolchain (1.89+)? Install from crates.io instead:
 

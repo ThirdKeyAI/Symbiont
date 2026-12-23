@@ -1,7 +1,7 @@
 //! Communication policy gate for inter-agent message authorization
 //!
 //! Evaluates Cedar-style rules to allow or deny inter-agent communication.
-//! Default behavior is allow-all (backward compatible).
+//! Default behavior is deny (fail-closed); `permissive()` opts into allow-all.
 
 use crate::types::{AgentId, CommunicationError, MessageType};
 #[cfg(feature = "session")]

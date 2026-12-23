@@ -15,7 +15,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `skills rules init/update/status/sign` manages feeds and publisher artifacts;
   `skills scan --rules-dir` and `SkillsConfig.rule_pack_dir` select installed rules.
   No default feed or production signing key is shipped.
-
 - ClawHavoc custom content/file denies now block rather than warn. Invalid rule
   configurations fail closed, and fallible constructors expose validation errors.
   `WarnContentPattern` provides an explicit advisory alternative. Custom finding
@@ -26,6 +25,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   policy digest. `symbi skills scan` supports `--json`, `--deny-pattern` and
   `--warn-pattern`; a regression corpus covers blocking and legitimate controls.
 
+## [3.0.2] - 2026-12-21
+
+### Added
+
+- Governed Blob handoffs. A `[servers.blob.blob]` entry in `mcp-config.toml`
+  sends Blob's five storage tools through a runtime-owned connection to a
+  same-user local Blob daemon instead of spawning `blob mcp`. The runtime
+  checks the daemon's owner, reads the scoped token (`env.BLOB_TOKEN`,
+  `token_env` or `token_file`) before Cedar authorization, always verifies the
+  SchemaPin signature, and records the run UUID in checkpoints. Workers get no
+  socket, mount or token. Requires Blob 0.2.0 or later (`blob connect
+  symbiont`); see `docs/mcp-tools.md`.
+- ToolClad `array` and `object` argument types (JSON, at most 32 KiB).
+  MCP-backed tools now pass integers, numbers, booleans, arrays and objects
+  with their JSON type, and leave out optional arguments that were not
+  supplied instead of sending empty strings.
+- `symbi run --model <MODEL>` selects the model for one run's inference calls,
+  for example `--model claude-haiku-5-5`. `LoopConfig` has a matching optional
+  `model` field, and the run journal's start record includes it. Bedrock runs
+  now honor a per-run model as well. Managed CLI agents refuse the flag.
+
+### Fixed
+
+- `symbi run` failed with a 400 on every current Claude model, because the
+  reasoning loop always sent its 0.3 default temperature. Claude models after
+  Opus 4.6 no longer receive a temperature, on the Anthropic API or on Bedrock.
+  The same applies to OpenAI's GPT-5 and later on Bedrock and on the OpenAI
+  API, which now also receive `max_completion_tokens` instead of `max_tokens`.
+  OpenRouter and local OpenAI-compatible endpoints are unchanged.
+
+### Changed
+
+- `RmcpStdioClient::list_tools` returns `rmcp` 3 `Tool` values (`rmcp` moved
+  from 2.2 to 3.15).
+- Support for the 2.0.x line ends 2027-01-31. Until then 2.0 receives only
+  critical fixes to Symbiont's own code; its dependency advisories are fixed
+  only in 3.0.x. See `SECURITY.md`.
+
+### Security
+
+- Dependency upgrades clear the five advisories 3.0.1 listed as known: `rmcp`
+  3.15 (RUSTSEC-2026-0457, -0462), `ed25519-dalek` 3 with `curve25519-dalek`
+  5.1 (RUSTSEC-2026-0620), `rusqlite` 0.44 with its bundled SQLite
+  (RUSTSEC-2026-0459), and `agentpin` 0.3.1 and `schemapin` 1.3.1 on `p256`
+  0.14, which drops `crypto-bigint` 0.5 (RUSTSEC-2026-0387). `cargo audit` and
+  `cargo deny` pass.
+- `deny.toml` and `.cargo/audit.toml` ignore eight "unmaintained" notices
+  published this month, each with a reason: `chrono`, `chrono-tz`,
+  `pin-utils`, `humantime`, `unsafe-libyaml`, `zbus_names`, `zvariant` and
+  `zvariant_derive`. None is a vulnerability.
+
+## [3.0.1] - 2026-12-12
+
+### Added
+
+- `symbi up --api-keys-file <PATH>` loads the API key store for the runtime
+  API, so `/api/v1/*` no longer depends on the legacy `SYMBIONT_API_TOKEN`.
+- `symbi api-key create <KEY_ID> --file <PATH>` adds a key to the store and
+  prints it once. Only its Argon2 hash is written to the file.
+
+### Security
+
+- Lockfile updates clear nine advisories: `serde_json` 1.0.157
+  (RUSTSEC-2026-0649, -0650, -0659), `quinn-udp` 0.5.16 (RUSTSEC-2026-0538),
+  `url` 2.5.9 (RUSTSEC-2026-0592), `zstd` 0.13.6, `zstd-safe` 7.4.2 and
+  `zstd-sys` 2.2.0 (RUSTSEC-2026-0391, -0398, -0403, -0410).
+- Known and not fixed in this release, because each needs a major dependency
+  upgrade: `rmcp` 2.2 (RUSTSEC-2026-0457 and -0462, in the OAuth and
+  streamable HTTP client features, which Symbiont does not enable),
+  `curve25519-dalek` 4.1 (RUSTSEC-2026-0620, AVX-512 backend), `crypto-bigint`
+  0.5 (RUSTSEC-2026-0387, via `p256`) and the SQLite bundled with `rusqlite`
+  0.31 (RUSTSEC-2026-0459). `cargo audit` and `cargo deny` report them.
 - `zip` is now 9.4.1 everywhere it is locked, which clears GHSA-m665-v7pm-7grj
   (dual-header parser differential). It was only a build-time dependency of the
   Swagger UI bundle and a dependency of the optional `embedding-models` feature.
@@ -33,13 +104,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `candle` 0.11.
 - `.cargo/audit.toml` no longer ignores `RUSTSEC-2026-0097`; every locked `rand`
   is patched (#22).
+- `rsa` is now 0.10.0 in both lockfiles, which clears GHSA-c38w-74pg-36hr
+  (Marvin Attack timing side channel, RUSTSEC-2023-0071). Getting there
+  required `jsonwebtoken` 12. `deny.toml` no longer ignores the advisory.
+- An HMAC JWT webhook verifier configured with an empty secret now rejects
+  every request with a configuration error. `jsonwebtoken` 12 refuses empty
+  HMAC keys.
+- `cedar-policy` is now 4.15.0 in both lockfiles, which clears
+  GHSA-c33x-vcv4-vg3g (missing slot-id validation in JSON policy templates).
+- `dompurify` in the `symbi-a2ui` dashboard is now 3.5.1, which clears
+  GHSA-hrxw-jjj6-2g2j and GHSA-qm7q-q8h9-jg8q (`SAFE_FOR_TEMPLATES` bypasses).
 
 ### Changed
 
+- The legacy `SYMBIONT_API_TOKEN` deprecation warning is logged once per
+  process instead of once per request.
 - HTTP API routes use the `axum` 0.8 path syntax internally. Request URLs are
   unchanged.
 - The OpenAPI document describes `AgentId` as a UUID string and lists
   `AgentState` as a schema of its own.
+- The install script (`scripts/install.sh`) only installs the binary. It no
+  longer appends a `PATH` line to a shell profile, and it no longer writes
+  `symbi.quick.toml` with a generated development token into the current
+  directory and prints that token. It prints the `PATH` line to add instead.
+  `symbi up` still creates `symbi.quick.toml` when a project has no
+  configuration.
+
+### Fixed
+- `symbi up --http.token env:VAR` now reads the token from the environment
+  variable `VAR`, as the flag's help text says. The flag value was used
+  verbatim, so the bearer token was the literal text `env:VAR`. A variable
+  that is unset or empty stops startup with an error, and the startup hint
+  shows `$VAR` instead of the token's value.
+
+### Documentation
+
+- Add a platform support section to the getting-started guide, in English and
+  all five translations: which sandbox tiers and file broker features run on
+  Linux and on macOS, and what is unsupported on Windows. The README and the
+  security model link to it.
+- The offline demo on the docs home page and in the getting-started guide runs
+  in a new temporary directory. It used a fixed `/tmp/p` path and wrote the
+  example tool into the current directory. Updated in English and all five
+  translations.
 
 ## [3.0.0] - 2026-10-27
 
@@ -302,7 +409,7 @@ control that silently degraded to "off" is worse than one that refuses to load.
   helpers whose execution features are disabled.
 
 See [the 2.0 migration guide](docs/migration-2.0.md) for required manifest and Rust
-API changes, and [release validation](docs/release-2.0-validation.md) for evidence
+API changes, and [release validation](https://github.com/ThirdKeyAI/Symbiont/blob/v2.0.0/docs/release-2.0-validation.md) for evidence
 and limits.
 
 ## [1.21.1] - 2026-10-07
@@ -415,8 +522,8 @@ all. Nothing in the runtime's behavior changes on x86_64 Linux.
   governance does not claim to improve model accuracy by itself. A separate real
   model and Landlock receipt workflow verifies exact approvals, missing-relay
   refusal, interruption, signed reconciliation without replay and explicit recovery.
-  See [phase 2 findings](docs/governed-intake-phase2.md) and
-  [1.21.0 validation](docs/release-1.21-validation.md).
+  See [phase 2 findings](https://github.com/ThirdKeyAI/Symbiont/blob/v1.21.0/docs/governed-intake-phase2.md) and
+  [1.21.0 validation](https://github.com/ThirdKeyAI/Symbiont/blob/v1.21.0/docs/release-1.21-validation.md).
 
 ### Deployment
 

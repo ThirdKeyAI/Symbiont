@@ -4,15 +4,15 @@ The HTTP Input module provides a webhook server that allows external systems to 
 
 ## Overview
 
-On this branch, each HTTP reasoning request executes independently even if its
-registered agent is already active. Registered source and security tier select a
+Each HTTP reasoning request executes independently even if its registered agent
+is already active. Registered source and security tier select a
 frozen tool executor before inference. CPU, memory and execution-time limits
 constrain that invocation. Governed workers also share the supervisor's configured
 CPU, memory and worker pool with scheduler and CLI launches using the same private
 state directory; see [shared budgets](shared-budgets.md). Successful
 responses include `audit` with `run_id`, `path` and `public_key`. Required storage
 failures stop further effects, and dropped requests retain cleanup ownership.
-See [run audit](run-audit.md) and the [branch guide](containment-branch-guide.md).
+See [run audit](run-audit.md) and the [containment operator guide](containment-branch-guide.md).
 
 The HTTP Input module consists of:
 

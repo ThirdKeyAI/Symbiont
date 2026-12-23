@@ -33,7 +33,7 @@
       ],
       "qualifications": [
         {
-          "report": "docs/evidence/2026-10-27/release-3.0-outbound/final-workflow.json",
+          "report": "docs/security/qualifications/2026-10-27-release-3.0-outbound.json",
           "sha256": "d3c0fc7bb3590bf4e8243f28d55199028cb489dcff378e76f17eac189a63ccd2",
           "routes": [
             "cli_toolclad_http"
@@ -79,7 +79,7 @@
       ],
       "qualifications": [
         {
-          "report": "docs/evidence/2026-10-27/release-3.0-outbound/final-workflow.json",
+          "report": "docs/security/qualifications/2026-10-27-release-3.0-outbound.json",
           "sha256": "d3c0fc7bb3590bf4e8243f28d55199028cb489dcff378e76f17eac189a63ccd2",
           "routes": [
             "cli_toolclad_http"
@@ -124,7 +124,7 @@
       ],
       "qualifications": [
         {
-          "report": "docs/evidence/2026-10-27/release-3.0-outbound/final-workflow.json",
+          "report": "docs/security/qualifications/2026-10-27-release-3.0-outbound.json",
           "sha256": "d3c0fc7bb3590bf4e8243f28d55199028cb489dcff378e76f17eac189a63ccd2",
           "routes": [
             "cli_toolclad_http"
@@ -167,7 +167,7 @@
       ],
       "qualifications": [
         {
-          "report": "docs/evidence/2026-10-27/release-3.0-outbound/final-workflow.json",
+          "report": "docs/security/qualifications/2026-10-27-release-3.0-outbound.json",
           "sha256": "d3c0fc7bb3590bf4e8243f28d55199028cb489dcff378e76f17eac189a63ccd2",
           "routes": [
             "cli_toolclad_http"

@@ -73,7 +73,7 @@ pub(crate) fn build_converse_request(
     system: &str,
     messages: &[Value],
     tools: &[Value],
-    temperature: f32,
+    temperature: Option<f32>,
     max_tokens: u32,
 ) -> Value {
     let conv_messages: Vec<Value> = messages
@@ -88,8 +88,11 @@ pub(crate) fn build_converse_request(
     let mut req = json!({
         "messages": conv_messages,
         "system": [ { "text": system } ],
-        "inferenceConfig": { "temperature": temperature, "maxTokens": max_tokens },
+        "inferenceConfig": { "maxTokens": max_tokens },
     });
+    if let Some(temperature) = temperature {
+        req["inferenceConfig"]["temperature"] = json!(temperature);
+    }
 
     if !tools.is_empty() {
         let specs: Vec<Value> = tools
@@ -243,7 +246,7 @@ mod tests {
             "description": "Get the time",
             "input_schema": {"type": "object", "properties": {}}
         })];
-        let req = build_converse_request("be brief", &messages, &tools, 0.3, 1024);
+        let req = build_converse_request("be brief", &messages, &tools, Some(0.3), 1024);
 
         assert_eq!(req["system"][0]["text"], "be brief");
         assert_eq!(req["messages"][0]["role"], "user");
@@ -283,7 +286,7 @@ mod tests {
         ));
 
         let (_system, messages) = conv.to_anthropic_messages();
-        let req = build_converse_request("be brief", &messages, &[], 0.3, 1024);
+        let req = build_converse_request("be brief", &messages, &[], Some(0.3), 1024);
 
         let bedrock_messages = req["messages"].as_array().expect("messages array");
         let tool_result_text = bedrock_messages
@@ -322,8 +325,9 @@ mod tests {
     #[test]
     fn omits_tool_config_when_no_tools() {
         let messages = vec![serde_json::json!({"role": "user", "content": "hi"})];
-        let req = build_converse_request("s", &messages, &[], 0.3, 512);
+        let req = build_converse_request("s", &messages, &[], None, 512);
         assert!(req.get("toolConfig").is_none());
+        assert!(req["inferenceConfig"].get("temperature").is_none());
     }
 
     #[test]

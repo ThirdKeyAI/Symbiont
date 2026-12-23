@@ -212,7 +212,7 @@ pub struct ResourceLimits {
 
 ### Sandbox Architecture
 
-The runtime ships four host-isolation backends — all OSS — plus one separate hosted-cloud backend (E2B). Three are numbered (Docker, gVisor, Firecracker); `landlock` is named rather than numbered and forms a separate admission branch. It isolates native supervised workers without a container daemon. Operators pick the backend per agent via the DSL `with { sandbox = ... }` block, or set a project default in `[sandbox] tier = "..."`. Registered HTTP and scheduled agents can select Landlock explicitly; omitting a sandbox keeps their Docker/Tier1 default.
+The runtime ships four host-isolation backends — all OSS — plus one separate hosted-cloud backend (E2B). Three are numbered (Docker, gVisor, Firecracker); `landlock` is named rather than numbered and forms a separate admission branch. It isolates native supervised workers without a container daemon. Operators pick the backend per agent via the DSL `with sandbox = "..."` attribute, or set a project default in `[sandbox] tier = "..."`. Registered HTTP and scheduled agents can select Landlock explicitly; omitting a sandbox keeps their Docker/Tier1 default.
 
 Admission uses `SecurityTier::satisfies`. `Hosted < Tier1 < Tier2 < Tier3` is the
 numbered ladder. Landlock satisfies only an explicit Landlock requirement or a
@@ -240,7 +240,7 @@ no-isolation minimum, so it cannot silently satisfy a container or VM requiremen
 - Requires the `firecracker` binary plus the matching `symbi-sandbox-guest` PID 1 service and supervisor — see [`docs/firecracker-setup.md`](firecracker-setup.md).
 
 #### Hosted execution: E2B (not a tier)
-E2B is a separate hosted-cloud backend, **not** a peer of Tier 1/2/3. It maps to `SecurityTier::Hosted`, below `Tier1` on the numbered ladder. Policies use `SecurityTier::satisfies`, so requirements on the separate Landlock branch also reject hosted execution. Opt-in only via DSL (`with { sandbox = "e2b" }`).
+E2B is a separate hosted-cloud backend, **not** a peer of Tier 1/2/3. It maps to `SecurityTier::Hosted`, below `Tier1` on the numbered ladder, and does not satisfy a Landlock requirement either. Governed execution currently rejects it: selecting `sandbox = "e2b"` fails with "hosted command transport is unavailable", with no fallback to the host.
 
 ---
 
@@ -275,28 +275,17 @@ let result = agent_bus.request(
 
 ### Security Features
 
-**Message Encryption**: AES-256-GCM for payload protection
-**Digital Signatures**: Ed25519 signatures for authenticity
+**Digital Signatures**: Ed25519 signatures for authenticity, one key per bus instance
+**Payloads**: not encrypted; local messages stay inside the runtime process
 **Message Routing**: Policy-based routing controls
 **Rate Limiting**: Per-agent message rate enforcement
-
-```rust
-pub struct SecureMessage {
-    pub id: MessageId,
-    pub sender: AgentId,
-    pub recipient: Option<AgentId>,
-    pub encrypted_payload: Vec<u8>,
-    pub signature: Ed25519Signature,
-    pub timestamp: SystemTime,
-}
-```
 
 ### Communication Policy Gate
 
 The `CommunicationPolicyGate` sits between the DSL builtins and the CommunicationBus. All five inter-agent builtins (`ask`, `delegate`, `send_to`, `parallel`, `race`) are routed through it:
 
 1. **Policy evaluation** — Cedar-style rules checked before any message is sent
-2. **Message creation** — `SecureMessage` with Ed25519 signature and AES-256-GCM encryption
+2. **Message creation** — `SecureMessage` with an Ed25519 signature (the payload is not encrypted)
 3. **Delivery tracking** — message status and audit trail via the CommunicationBus
 4. **Response logging** — request/response pairs tracked with `RequestId` correlation
 
@@ -673,7 +662,6 @@ pub struct AuditEvent {
 **Communication Performance:**
 - **Message Throughput**: 100,000+ messages/second
 - **Message Latency**: <10ms for local routing
-- **Encryption Overhead**: <1ms per message
 - **Memory Pooling**: Zero-allocation message passing
 
 **Context & Knowledge:**

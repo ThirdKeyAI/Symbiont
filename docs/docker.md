@@ -74,10 +74,16 @@ docker run --rm -it \
 
 ## Available Tags
 
-- `latest` - Latest stable release
-- `main` - Latest development build
-- `v1.0.0` - Specific version releases
-- `sha-<commit>` - Specific commit builds
+- `3.0.2` - A specific release (no `v` prefix)
+- `3.0` - Newest release in a minor series
+- `3` - Newest release in a major series
+- `latest` - Most recent image from `main` or a release tag; pin a version for deployments
+- `main` - Latest development build from `main`
+- `sha-<commit>` - A specific commit build
+
+Published images are signed with cosign. See
+[release verification](release-verification.md#containers-and-crates) to verify
+an image before deployment.
 
 ## Building Locally
 
@@ -97,24 +103,17 @@ docker run --rm -v $(pwd):/workspace symbi:latest dsl --help
 docker run --rm symbi:latest mcp
 ```
 
-## Multi-Architecture Support
+## Architecture
 
-Images are built for:
-- `linux/amd64` (x86_64)
-- `linux/arm64` (ARM64/Apple Silicon)
-
-Docker automatically pulls the correct architecture for your platform.
+Images are published for `linux/amd64` (x86_64) only. For other architectures,
+[build the image locally](#building-locally) or use the
+[pre-built binaries](getting-started.md#option-1-pre-built-binaries-quick-start).
 
 ## Security Features
 
 ### Non-Root Execution
 - Containers run as non-root user `symbi` (UID 1000)
 - Minimal attack surface with security-hardened base images
-
-### Vulnerability Scanning
-- All images automatically scanned with Trivy
-- Security advisories published to GitHub Security tab
-- SARIF reports for detailed vulnerability analysis
 
 ## Configuration
 
@@ -149,7 +148,7 @@ The image runs as user `symbi` (UID 1000) with `WORKDIR=/var/lib/symbi`. Project
 
 By default, Symbiont uses **LanceDB** as an embedded vector database -- no external services required. If you need a distributed vector backend for scaled deployments, you can optionally add Qdrant.
 
-> **Security defaults (post-v1.13.0 audit).** The bundled `docker-compose.test.yml` now requires `SYMBIONT_API_TOKEN` to be set in the environment (no default — `testtoken123` was removed) and binds published ports to `127.0.0.1` rather than `0.0.0.0`. The runtime additionally rejects any token that is exactly `testtoken123` or begins with `test` and is shorter than 20 characters; this prevents accidental redeployment of the historical default. See `.env.example` for the required variables and `SECURITY_AUDIT.md` C5 for the rationale.
+> **API token.** `SYMBIONT_API_TOKEN` has no default. The runtime rejects known weak tokens and any token that begins with `test` and is shorter than 20 characters. See `.env.example` for the required variables.
 
 ### Minimal (LanceDB default -- no Qdrant needed)
 

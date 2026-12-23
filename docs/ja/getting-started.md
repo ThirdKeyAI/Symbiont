@@ -40,6 +40,26 @@
 
 > **注意:** ベクトル検索は組み込みです。Symbiは[LanceDB](https://lancedb.com/)を組み込みベクトルデータベースとして同梱しており、外部サービスは不要です。
 
+<a id="platform-support"></a>
+
+### プラットフォームのサポート
+
+Linux がリファレンスプラットフォームです。macOS と Windows のバイナリはリリースごとにコンパイルされますが、CI がテストスイート（すべてのサンドボックステストを含む）を実行するのは Linux のみです。
+
+| 機能 | Linux | macOS (ARM64) |
+|------|-------|---------------|
+| `landlock`（ネイティブワーカー） | 可（Landlock ABI 6+ が必要） | 不可 |
+| `tier1`（Docker） | 可 | 可（Docker デーモンの起動が必要） |
+| `tier2`（gVisor） | 可（`runsc` が必要） | 不可 |
+| `tier3`（Firecracker） | 可（`/dev/kvm` が必要） | 不可 |
+| `tier0`（サンドボックスなし、開発専用） | 可 | 可 |
+| [ソースクエリ](/source-queries)、[ファイルシステムグラント](/filesystem-grants)、[ファイル公開のリカバリ](/file-publication-recovery)（英語） | 可 | 不可 |
+| Landlock を使う `dev-agent` プロファイル | 可 | 不可 |
+
+**macOS:** デフォルトの `tier1` をそのまま使用してください。エージェントのコマンドは Docker を介して Linux コンテナ内で実行されます。macOS ネイティブのサンドボックスはありません。`landlock` を選択したプロジェクトは `symbi doctor` とコマンドの検証時に拒否され、制限のないホスト実行にフォールバックすることはありません。ソースクエリ、ファイルシステムグラント、ファイル公開のリカバリは Linux 専用のファイルブローカーに依存するため、どのティアでも利用できません。ポリシー評価、承認、監査ジャーナルはサンドボックスのバックエンドに依存せず、Linux 専用のコードを含みません。
+
+**Windows:** ガバナンス下の実行はサポートされていません。`symbi run`、登録済み HTTP エージェントの実行、スケジュール済みエージェントの実行、監査ジャーナル、コンテナの監視には Unix が必要です。
+
 ---
 
 ## インストール
@@ -63,7 +83,7 @@ symbi --version
 
 スクリプトには Bash、`curl` または `wget`、`tar`、`sha256sum` または `shasum` が必要です。一覧の該当項目がない場合、複数ある場合、チェックサムが一致しない場合はインストールを中止します。
 
-リポジトリのインストーラーは、展開前に HTTPS のリリース一覧に記載された SHA-256 を `sha256sum` または `shasum` で検証します。最新版を `~/.symbi/bin` にインストールしますが、独立した Sigstore ID 検証は行いません。インストール先のルートを変える場合は `bash` プロセスに `SYMBI_INSTALL_DIR` を設定してください。バージョンを固定する場合は手動でダウンロードします。
+リポジトリのインストーラーは、展開前に HTTPS のリリース一覧に記載された SHA-256 を `sha256sum` または `shasum` で検証します。最新版を `~/.symbi/bin` にインストールしますが、独立した Sigstore ID 検証は行いません。インストーラーはバイナリをインストールするだけです。シェルのプロファイルを編集せず、プロジェクトファイルやトークンも作成しません。設定を保持するには、上記の `PATH` の行をシェルのプロファイルに追加してください。インストール先のルートを変える場合は `bash` プロセスに `SYMBI_INSTALL_DIR` を設定してください。バージョンを固定する場合は手動でダウンロードします。
 
 手動ダウンロードは Linux x86_64/ARM64、macOS ARM64、Windows x86_64 に対応します。Windows では ZIP を使用してください。`PATH` に追加する前に[リリースを検証](release-verification.md)してください。
 
@@ -145,9 +165,12 @@ docker run --rm symbi:latest mcp --help
 
 モデルプロバイダーを設定する前に、2 つの機能がオフラインで動作します。どちらも Symbiont が実際に行うことを示すため、ここから始めてください。
 
+以下のコマンドは新しい一時ディレクトリで実行するため、作業を始めたディレクトリには何も書き込まれません。`cd -` で元のディレクトリに戻れます。
+
 **ツールを定義してドライランする。** 引数の型、スコープ制限、インジェクション検査は、何かが実行される前に強制されます。
 
 ```bash
+cd "$(mktemp -d)"
 symbi tools init greet
 symbi tools validate
 symbi tools test greet --arg target=example
@@ -264,7 +287,10 @@ symbi run <agent-name-or-file> --input <json>
 ```bash
 symbi run assistant -i 'Summarize this document'
 symbi run agents/recon.symbi -i '{"target": "10.0.1.5"}' --max-iterations 5
+symbi run assistant -i 'Summarize this document' --model claude-haiku-5-5
 ```
+
+`--model` は、プロバイダーに設定されたモデルの代わりに、その実行の推論呼び出しで使うモデルを指定します。選択は実行ジャーナルに記録されます。
 
 ツールコマンド、パーサー、MCP、PTY の実行には、選択されたコンテナバックエンド、宣言された実行ファイルを含むキャッシュ済みイメージ、および明示的なデータマウントが必要です。バックエンドが利用できない場合、ホスト実行にフォールバックすることはできません。選択されたエージェント設定とプロジェクトの既定値は、推論の前に検査されます。実行には保護された `.symbiont/governed/` ストレージも必要で、公開の監査参照が出力されます。[コマンドの設定](/toolclad-command-boundary)および[実行監査](/run-audit)を参照してください。
 
@@ -528,7 +554,7 @@ cd crates/runtime && cargo run --example context_example
 | `orga-adaptive` | 高度な推論プリミティブ | いいえ |
 | `cron` | 永続cronスケジューリング | いいえ |
 | `cli-executor` | ガバナンス対象のAI CLIサブプロセス（Claude Code など） — Mode B | **はい** |
-| `native-sandbox` | ネイティブプロセスサンドボックス | いいえ |
+| `native-sandbox` | ローカルデバッグ用にツールをホスト上で直接実行します。隔離は一切なく、デバッグビルドでのみコンパイルされます。隔離されたネイティブワーカーには [Landlock](/landlock-development/) を使用してください | いいえ |
 | `metrics` | OpenTelemetryメトリクス/トレーシング | いいえ |
 | `mcp-client` | MCPベースのToolCladツール実行、stdio経由（SchemaPin検証済み） | No |
 | `toolclad-browser` | ブラウザ（CDP）ToolCladバックエンド — スタブのみ；CDPバックエンドが実装されるまで明示的なエラーを返す | No |

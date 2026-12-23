@@ -1,21 +1,22 @@
 # Containment: operator guide
 
-This guide describes the containment behavior shipped in 1.21.0, relative to
-1.20.0. Complete containment across all entry points remains unfinished; the
-coverage tables below state which surfaces are contained today.
+This guide describes how each entry point contains agent execution and what
+operators must provision for it. Complete containment across all entry points
+remains unfinished; the coverage tables below state which surfaces are contained
+today.
 
-## What changes for users
+## Behavior by surface
 
-| Surface | Behavior before 1.21.0 | Current behavior |
-|---|---|---|
-| Ordinary CLI tools | Some command, parser, MCP and terminal paths could execute on the host. | Selected Docker/gVisor workers run commands, parsers, MCP and PTY tools. Missing images, invalid configuration and unavailable backends fail explicitly. |
-| Managed CLI | The child could use host credentials, source access, native tools and plugin discovery. | The child gets scratch storage and private inference/tool channels. Registered tools provide allowed source access; credentials and decisions stay in the runtime. |
-| Terminal approval | Ordinary and managed runs had no opt-in controlling-terminal approval workflow. | `--approval-terminal` shows a complete escaped request and requires `approve <request-id>`. |
-| Shell Gate panel | Approval could be sent from the selected list row; busy turns obstructed review. | Ctrl+G works during a busy turn. Enter opens the complete request; only that reviewed snapshot can be approved or denied. |
-| Chat approval | The request ID alone could authorize a pending action. | Review the complete request and copy its ID-plus-digest approval command. Slack requires authenticated callbacks in every environment. |
-| Audit and failures | Several default entry points used buffered journals; some completion paths did not establish actual execution. | Covered runs require private signed storage, expose audit references and report execution/cleanup failures. A missing terminal record is incomplete evidence. |
-| HTTP and scheduling | Active-agent routing and scheduler bookkeeping could obscure individual invocation outcomes. | HTTP reasoning calls run independently; registration does not execute an agent. Scheduled runs have distinct IDs and actual terminal results. |
-| DSL/REPL | Async builtin identity and working-directory changes could affect execution context; declarations were unavailable to behavior execution. | Builtins retain the caller; default `reason()`/`tool_call()` use a frozen project root and protected journals. Successful declarations persist, behavior invocations snapshot their helpers, and the terminal client forwards commands and reports outcomes. Canonical fleet conversations retain selected source, sandbox and timeout settings; supported inline effect rules restrict normalized calls before approval; full canonical behavior and broader policy requirements remain open. |
+| Surface | Behavior |
+|---|---|
+| Ordinary CLI tools | Selected Docker/gVisor workers run commands, parsers, MCP and PTY tools. Missing images, invalid configuration and unavailable backends fail explicitly. |
+| Managed CLI | The child gets scratch storage and private inference/tool channels. Registered tools provide allowed source access; credentials and decisions stay in the runtime. |
+| Terminal approval | `--approval-terminal` shows a complete escaped request and requires `approve <request-id>`. |
+| Shell Gate panel | Ctrl+G works during a busy turn. Enter opens the complete request; only that reviewed snapshot can be approved or denied. |
+| Chat approval | Review the complete request and copy its ID-plus-digest approval command. Slack requires authenticated callbacks in every environment. |
+| Audit and failures | Covered runs require private signed storage, expose audit references and report execution/cleanup failures. A missing terminal record is incomplete evidence. |
+| HTTP and scheduling | HTTP reasoning calls run independently; registration does not execute an agent. Scheduled runs have distinct IDs and actual terminal results. |
+| DSL/REPL | Builtins retain the caller; default `reason()`/`tool_call()` use a frozen project root and protected journals. Successful declarations persist, behavior invocations snapshot their helpers, and the terminal client forwards commands and reports outcomes. Canonical fleet conversations retain selected source, sandbox and timeout settings; supported inline effect rules restrict normalized calls before approval; full canonical behavior and broader policy requirements remain open. |
 
 ## Ordinary CLI: prepare the execution environment
 
@@ -270,8 +271,8 @@ and helpers. See
 
 ## Architecture and remaining boundaries
 
-Symbiont retains ORGA, ToolClad, Cedar, SchemaPin and AgentPin. 1.21.0 adds an
-immutable prepared call binding the validated arguments, principal, contract,
+Symbiont combines ORGA, ToolClad, Cedar, SchemaPin and AgentPin with an
+immutable prepared call that binds the validated arguments, principal, contract,
 selected sandbox, context and deadline through approval, required audit and
 single-use dispatch. MCP discovery, signature verification and invocation share
 one contained session. An independent sandbox supervisor records durable leases

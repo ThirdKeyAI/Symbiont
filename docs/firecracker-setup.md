@@ -1,9 +1,3 @@
----
-layout: default
-title: Firecracker Setup (Tier 3)
-nav_order: 8
----
-
 # Firecracker Setup (Tier 3)
 
 Tier 3 runs oneshot commands, custom output parsers, MCP stdio servers, PTY sessions
@@ -206,8 +200,9 @@ protocol and independent VMM ownership carry all three execution modes.
 [Managed CLI execution](managed-cli-containment.md) uses the same selected VM
 profile and supervised streams. Provision Python 3, the native CLI and its
 libraries in the read-only rootfs; the static BusyBox fixture alone cannot run
-this route. Rebuild the guest service from this branch even if an older image
-already uses an earlier implementation of protocol 5: the implementation fingerprint includes loopback setup.
+this route. Rebuild the guest service from the release you run even if an older
+image already uses an earlier implementation of protocol 5: the implementation
+fingerprint includes loopback setup.
 
 The runtime issues only two guest-to-host capabilities: CID 2, port 4051 reaches
 this run's governed tool broker, and port 4052 reaches its protected inference

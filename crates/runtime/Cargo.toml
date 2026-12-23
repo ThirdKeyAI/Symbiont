@@ -1,6 +1,6 @@
 [package]
 name = "symbi-runtime"
-version = "3.0.0"
+version = "3.0.2"
 edition = "2021"
 authors = ["Jascha Wanger / ThirdKey.ai"]
 description = "Agent Runtime System for the Symbi platform"
@@ -72,10 +72,10 @@ required-features = ["mcp-client"]
 [dependencies]
 symbi-sandbox-guest = { path = "../sandbox-guest", version = "2.0.1" }
 symbi-sandbox-supervisor = { path = "../sandbox-supervisor", version = "2.0.1" }
-symbi-dsl = { path = "../dsl", version = "3.0.0" }
+symbi-dsl = { path = "../dsl", version = "3.0.2" }
 symbi-session = { path = "../symbi-session", version = "2.0.1", optional = true }
 symbi-invis-strip = { path = "../symbi-invis-strip", version = "0.3.0" }
-symbi-channel-adapter = { path = "../channel-adapter", version = "0.1.6", default-features = false }
+symbi-channel-adapter = { path = "../channel-adapter", version = "0.1.7", default-features = false }
 tokio = { version = "1.0", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -90,7 +90,7 @@ async-trait = "0.1"
 arc-swap = "1"
 dashmap = "5.0"
 parking_lot = "0.12"
-ed25519-dalek = { version = "2.1", features = ["serde"] }
+ed25519-dalek = { version = "3", features = ["serde"] }
 aes-gcm = "0.10"
 rand = "0.8"
 chrono = { version = "0.4", features = ["serde"] }
@@ -114,7 +114,7 @@ tiktoken-rs = "0.6"
 hf-hub = { version = "0.3", optional = true }
 cron = { version = "0.15", optional = true }
 chrono-tz = { version = "0.10", optional = true }
-rusqlite = { version = "0.31", features = ["bundled", "serde_json"], optional = true }
+rusqlite = { version = "0.44", features = ["bundled", "serde_json"], optional = true }
 regex = "1.0"
 humantime-serde = "1.1"
 clap = { version = "4.0", features = ["derive"] }
@@ -153,7 +153,7 @@ cedar-policy = { version = "4", optional = true }
 # separate feature) because the `echo_mcp_server` test fixture bin — a real
 # rmcp *server* used to exercise the client end-to-end over stdio — is itself
 # gated on `mcp-client` and shares this same dependency declaration.
-rmcp = { version = "2.1", default-features = false, features = ["client", "transport-child-process", "server", "macros", "transport-io"], optional = true }
+rmcp = { version = "3.14", default-features = false, features = ["client", "transport-child-process", "server", "macros", "transport-io"], optional = true }
 # JSON schema derive for the `echo_mcp_server` test fixture's tool params.
 # rmcp's own `server` feature (enabled above) already depends on schemars
 # transitively; this adds a direct `schemars::` path for our own crate code.
@@ -163,7 +163,7 @@ schemars = { version = "1.0", optional = true }
 axum = { version = "0.8", features = ["ws"], optional = true }
 tower = { version = "0.4", optional = true }
 tower-http = { version = "0.5", features = ["cors", "trace"], optional = true }
-jsonwebtoken = { version = "10", features = ["rust_crypto"], optional = true }
+jsonwebtoken = { version = "12", features = ["rust_crypto"], optional = true }
 tokio-tungstenite = { version = "0.21", optional = true }
 governor = { version = "0.10", optional = true }
 utoipa = { version = "6.0", features = ["axum_extras", "chrono", "uuid"], optional = true }
@@ -231,6 +231,7 @@ secret-service = { version = "3.0", optional = true }
 landlock = "0.4.7"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }
 winapi = { version = "0.3", features = ["wincred"], optional = true }
 
 [[bench]]

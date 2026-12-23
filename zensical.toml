@@ -22,7 +22,6 @@ nav = [
     {"MCP Tools" = "mcp-tools.md"},
     {"Managed CLI" = "managed-cli-containment.md"},
     {"Containment Evidence" = "containment-evidence.md"},
-    {"Concurrency & Fault Evidence" = "containment-lifecycle-evidence.md"},
     {"Governed Broker" = "governed-tool-broker.md"},
     {"Optional Outbound Capabilities" = "outbound-capabilities.md"},
     {"Security Controls and Evidence" = "security/README.md"},
@@ -41,7 +40,7 @@ nav = [
   {"HTTP Input" = "http-input.md"},
   {"REPL Guide" = "repl-guide.md"},
   {"Docker Guide" = "docker.md"},
-  {"Native Execution" = "native-execution-guide.md"},
+  {"Native Workers (Landlock)" = "landlock-development.md"},
   {"Contributing" = "contributing.md"},
   {"symbiont.dev" = "https://symbiont.dev"},
 ]

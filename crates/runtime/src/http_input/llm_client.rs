@@ -51,6 +51,47 @@ pub(crate) fn openrouter_attribution_headers() -> Vec<(&'static str, String)> {
     headers
 }
 
+/// Whether `model` accepts a non-default sampling temperature. Claude models
+/// after Opus 4.6 and OpenAI's GPT-5 and later return a 400 for one.
+#[cfg(feature = "http-input")]
+pub(crate) fn accepts_temperature(model: &str) -> bool {
+    if model.contains("claude") {
+        return ["claude-3", "-4-0", "-4-1", "-4-2025", "-4-5", "-4-6"]
+            .iter()
+            .any(|family| model.contains(family));
+    }
+    !is_openai_reasoning_model(model)
+}
+
+/// GPT-5 and later, which also reject `max_tokens`.
+// ponytail: matches the `gpt-<major>` naming; revisit if OpenAI changes it.
+#[cfg(feature = "http-input")]
+fn is_openai_reasoning_model(model: &str) -> bool {
+    model.split_once("gpt-").is_some_and(|(_, rest)| {
+        rest.split(|c: char| !c.is_ascii_digit())
+            .next()
+            .and_then(|major| major.parse::<u32>().ok())
+            .is_some_and(|major| major >= 5)
+    })
+}
+
+/// Adapt an OpenAI Chat Completions body to what `model` accepts. Only for
+/// OpenAI itself: OpenRouter drops or translates these fields on its own.
+#[cfg(feature = "http-input")]
+pub(crate) fn adapt_openai_body(body: &mut serde_json::Value, model: &str) {
+    let Some(fields) = body.as_object_mut() else {
+        return;
+    };
+    if !accepts_temperature(model) {
+        fields.remove("temperature");
+    }
+    if is_openai_reasoning_model(model) {
+        if let Some(max) = fields.remove("max_tokens") {
+            fields.insert("max_completion_tokens".into(), max);
+        }
+    }
+}
+
 /// OpenAI-compatible chat completions client
 #[cfg(feature = "http-input")]
 pub struct LlmClient {
@@ -513,6 +554,7 @@ impl LlmClient {
     #[cfg(feature = "bedrock")]
     pub(crate) async fn bedrock_converse(
         &self,
+        model: &str,
         system: &str,
         messages: &[serde_json::Value],
         tools: &[serde_json::Value],
@@ -537,11 +579,10 @@ impl LlmClient {
             system,
             messages,
             tools,
-            temperature,
+            accepts_temperature(model).then_some(temperature),
             max_tokens,
         );
-        crate::http_input::bedrock::converse(&self.client, &self.region, &self.model, &creds, &body)
-            .await
+        crate::http_input::bedrock::converse(&self.client, &self.region, model, &creds, &body).await
     }
 
     /// SigV4-signed Bedrock Converse call using default generation parameters.
@@ -555,7 +596,7 @@ impl LlmClient {
         messages: &[serde_json::Value],
         tools: &[serde_json::Value],
     ) -> Result<serde_json::Value, RuntimeError> {
-        self.bedrock_converse(system, messages, tools, 0.3, 4096)
+        self.bedrock_converse(&self.model, system, messages, tools, 0.3, 4096)
             .await
     }
 
@@ -602,6 +643,9 @@ impl LlmClient {
             "max_tokens": 4096,
             "temperature": 0.3
         });
+        if matches!(self.provider, LlmProvider::OpenAI) {
+            adapt_openai_body(&mut body, &self.model);
+        }
         if !tools.is_empty() {
             body["tools"] = serde_json::Value::Array(Self::tools_to_openai_functions(tools));
         }
@@ -779,7 +823,7 @@ impl LlmClient {
 
     /// OpenAI-compatible chat completion (works for OpenRouter and OpenAI)
     async fn openai_completion(&self, system: &str, user: &str) -> Result<String, RuntimeError> {
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "model": self.model,
             "messages": [
                 { "role": "system", "content": system },
@@ -788,6 +832,9 @@ impl LlmClient {
             "max_tokens": 4096,
             "temperature": 0.3
         });
+        if matches!(self.provider, LlmProvider::OpenAI) {
+            adapt_openai_body(&mut body, &self.model);
+        }
 
         let start = std::time::Instant::now();
 
@@ -924,6 +971,36 @@ impl LlmClient {
 mod tests {
     use super::*;
     use serial_test::serial;
+
+    #[test]
+    fn sampling_fields_follow_what_each_model_accepts() {
+        for model in [
+            "us.anthropic.claude-opus-4-6-v1",
+            "anthropic.claude-haiku-4-5-20251001-v1:0",
+            "gpt-4.1",
+            "gpt-4o-mini",
+            "openai.gpt-oss-120b-1:0",
+            "llama3.1:8b",
+        ] {
+            assert!(accepts_temperature(model), "{model}");
+        }
+        for model in [
+            "global.anthropic.claude-opus-5-6",
+            "gpt-5.5",
+            "gpt-6.1-sol",
+            "openai.gpt-6-sol-v1:0",
+        ] {
+            assert!(!accepts_temperature(model), "{model}");
+        }
+
+        let request = || serde_json::json!({"max_tokens": 64, "temperature": 0.3});
+        let mut body = request();
+        adapt_openai_body(&mut body, "gpt-6.1-sol");
+        assert_eq!(body, serde_json::json!({"max_completion_tokens": 64}));
+        let mut body = request();
+        adapt_openai_body(&mut body, "gpt-4.1");
+        assert_eq!(body, request());
+    }
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

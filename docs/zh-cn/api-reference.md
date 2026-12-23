@@ -24,6 +24,14 @@ http://127.0.0.1:8080/api/v1
 
 除健康检查外，运行时路由都需要 Bearer 认证。请配置私有 API 密钥文件，或使用旧版运维令牌 `SYMBIONT_API_TOKEN`。
 
+```bash
+KEY=$(symbi api-key create my-client --file .symbi-api-keys.json)   # 仅显示一次；添加 --agent <ID> 可限定到某个智能体
+symbi up --api-keys-file .symbi-api-keys.json
+curl -H "Authorization: Bearer $KEY" http://127.0.0.1:8080/api/v1/agents
+```
+
+加载了包含密钥的文件后，将不再接受 `SYMBIONT_API_TOKEN`。
+
 ```
 Authorization: Bearer <your-token>
 ```

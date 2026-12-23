@@ -11,10 +11,10 @@ systemd user manager. The runtime and supervisor must have the same non-root UID
 See [supervision](landlock-supervision.md) for requirements and recovery. Namespace
 creation must be permitted by the distribution's security policy. Missing
 capabilities fail the operation; no unrestricted host fallback is attempted.
-The [Linux qualification matrix](linux-containment-qualification.md) records
-tested kernels and distribution policies, including a successful ABI 6 run and
-Ubuntu's default namespace refusal. A newer Landlock ABI alone does not establish
-that the complete native route is usable.
+[Platform qualification](#platform-qualification) records tested kernels and
+distribution policies, including a successful ABI 6 run and Ubuntu's default
+namespace refusal. A newer Landlock ABI alone does not establish that the
+complete native route is usable.
 
 ## Create the control project
 
@@ -204,6 +204,49 @@ registered commands with declared new outputs; existing-file editing through the
 shell uses its exact approval workflow. Selecting Landlock does not implicitly
 register additional tools or grant writes.
 
+## Platform qualification
+
+Landlock support depends on kernel features, executable compatibility and the
+deployment's namespace and service policy. Laboratory runs against the 2.0.1
+release exercised the ABI 6 floor on Debian 13 (kernel 6.12, systemd 257), whose
+default policy permits unprivileged namespaces: restricted launch, the private
+workspace, managed transport and all 35 broker, lifecycle and external-effect
+cases passed.
+
+A newer ABI alone is not enough. Ubuntu's default AppArmor policy restricts
+unprivileged user namespaces, so on Ubuntu 26.04 (ABI 8) native workspace setup
+is refused with guidance and nothing falls back to unrestricted host execution.
+With that restriction lifted inside a disposable guest, the same cases passed.
+This is why `symbi doctor` tests the actual private workspace and transport
+instead of reporting the detected ABI. Resolve a distribution policy refusal
+through your approved deployment policy; lifting the restriction is not an
+installer action.
+
+Services ran as a non-root user under a systemd user manager with cgroup v2
+delegation. Cloud images needed a local user and user-manager lingering; that
+service setup is separate from namespace policy. These results cover x86-64.
+They do not establish ARM64 execution, arbitrary desktop distribution
+compatibility, resistance to kernel exploits or containment after host
+compromise.
+
+To check your own host, run the platform diagnostic as the non-root service user
+under its systemd user manager, with Python 3.11+ and the verified executable.
+Pass the host's Landlock ABI. The diagnostic does not alter kernel or
+distribution policy:
+
+```sh
+python3 scripts/test-landlock-platform.py \
+  --binary /absolute/path/to/verified/symbi \
+  --expected-binary-sha256 "$BINARY_SHA256" \
+  --expected-abi 6 --expect usable --report /absolute/new/platform.json
+```
+
+For a host expected to deny native namespaces, use `--expect namespace-refused`.
+Its report must say `qualified: false`, retain the specific failure and confirm
+cleanup; a pass in this mode proves the refusal behavior only. For execution
+evidence, run the [containment evidence](containment-evidence.md) suites or the
+combined release driver below in a suitably prepared disposable lab.
+
 ## Focused verification
 
 The complete Linux release check is available without containers or model keys:
@@ -216,7 +259,7 @@ It requires the actual kernel and service facilities and refuses missing support
 The broker, lifecycle and external-effect evidence suites run after the six
 functional groups. External-effect tests additionally require `198.18.0.1/32`
 assigned to loopback in an isolated disposable lab. They exercise a synthetic
-order service. See [external-effect recovery](external-effect-evidence.md).
+order service. See [external-effect recovery](containment-evidence.md#external-effects-and-lost-acknowledgements).
 The output includes private fixtures containing signing keys: share only the
 top-level JSON reports and logs, never `private-actions/`. The dedicated GitHub
 workflow uses a disposable Ubuntu 24.04 runner and records the kernel, systemd,
