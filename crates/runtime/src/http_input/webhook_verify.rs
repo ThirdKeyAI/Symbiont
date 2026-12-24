@@ -1,7 +1,8 @@
 //! Webhook signature verification for inbound HTTP requests.
 //!
 //! Provides a [`SignatureVerifier`] trait with implementations for HMAC-SHA256
-//! and JWT-based verification, plus [`WebhookProvider`] presets for GitHub,
+//! and JWT-based verification, provider-specific verifiers for the Stripe and
+//! Slack timestamped schemes, plus [`WebhookProvider`] presets for GitHub,
 //! Stripe, Slack, and custom webhook sources.
 
 use async_trait::async_trait;
@@ -11,6 +12,43 @@ use subtle::ConstantTimeEq;
 use thiserror::Error;
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// Maximum age (and clock skew) accepted for timestamped provider signatures.
+const TIMESTAMP_TOLERANCE_SECS: i64 = 5 * 60;
+
+/// Find a header value by name (case-insensitive).
+fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+/// Build an HMAC-SHA256 instance, refusing an empty key. An empty key would
+/// let anyone compute a valid signature.
+fn keyed_mac(secret: &[u8]) -> Result<HmacSha256, VerifyError> {
+    if secret.is_empty() {
+        return Err(VerifyError::Configuration(
+            "webhook HMAC secret is empty".to_string(),
+        ));
+    }
+    HmacSha256::new_from_slice(secret)
+        .map_err(|e| VerifyError::VerificationFailed(format!("HMAC init failed: {}", e)))
+}
+
+/// Parse a Unix timestamp and require it to be within the tolerance of `now`.
+fn check_timestamp(raw: &str, now: i64) -> Result<i64, VerifyError> {
+    let timestamp: i64 = raw
+        .trim()
+        .parse()
+        .map_err(|_| VerifyError::InvalidSignature("timestamp is not an integer".to_string()))?;
+    if now.saturating_sub(timestamp).saturating_abs() > TIMESTAMP_TOLERANCE_SECS {
+        return Err(VerifyError::VerificationFailed(
+            "timestamp outside the allowed tolerance".to_string(),
+        ));
+    }
+    Ok(timestamp)
+}
 
 /// Errors that can occur during webhook signature verification.
 #[derive(Debug, Error)]
@@ -117,9 +155,8 @@ impl SignatureVerifier for HmacVerifier {
             VerifyError::InvalidSignature(format!("failed to decode hex signature: {}", e))
         })?;
 
-        // Compute HMAC-SHA256
-        let mut mac = HmacSha256::new_from_slice(&self.secret)
-            .map_err(|e| VerifyError::VerificationFailed(format!("HMAC init failed: {}", e)))?;
+        // Compute HMAC-SHA256 (an empty key is refused)
+        let mut mac = keyed_mac(&self.secret)?;
         mac.update(body);
         let computed = mac.finalize().into_bytes();
 
@@ -131,6 +168,144 @@ impl SignatureVerifier for HmacVerifier {
         }
 
         Ok(())
+    }
+}
+
+/// Stripe webhook verifier.
+///
+/// The `Stripe-Signature` header has the form `t=<unix>,v1=<hex>[,v1=<hex>…]`.
+/// The signature is `HMAC-SHA256(secret, "{t}.{body}")`, and the timestamp
+/// must be within five minutes of the current time to limit replay.
+pub struct StripeVerifier {
+    secret: Vec<u8>,
+}
+
+impl StripeVerifier {
+    /// Create a Stripe verifier from the endpoint signing secret.
+    pub fn new(secret: Vec<u8>) -> Self {
+        Self { secret }
+    }
+
+    fn verify_at(
+        &self,
+        headers: &[(String, String)],
+        body: &[u8],
+        now: i64,
+    ) -> Result<(), VerifyError> {
+        const HEADER: &str = "Stripe-Signature";
+        let header_value = find_header(headers, HEADER)
+            .ok_or_else(|| VerifyError::MissingHeader(HEADER.to_string()))?;
+
+        let mut timestamp: Option<&str> = None;
+        let mut candidates: Vec<Vec<u8>> = Vec::new();
+        for part in header_value.split(',') {
+            match part.trim().split_once('=') {
+                Some(("t", value)) => timestamp = Some(value),
+                Some(("v1", value)) => {
+                    if let Ok(decoded) = hex::decode(value) {
+                        candidates.push(decoded);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let timestamp = timestamp.ok_or_else(|| {
+            VerifyError::InvalidSignature("Stripe-Signature has no timestamp".to_string())
+        })?;
+        if candidates.is_empty() {
+            return Err(VerifyError::InvalidSignature(
+                "Stripe-Signature has no valid v1 signature".to_string(),
+            ));
+        }
+        check_timestamp(timestamp, now)?;
+
+        // Sign the timestamp exactly as received.
+        let mut mac = keyed_mac(&self.secret)?;
+        mac.update(timestamp.as_bytes());
+        mac.update(b".");
+        mac.update(body);
+        let computed = mac.finalize().into_bytes();
+
+        let mut matched = 0u8;
+        for candidate in &candidates {
+            matched |= computed.as_slice().ct_eq(candidate).unwrap_u8();
+        }
+        if matched != 1 {
+            return Err(VerifyError::VerificationFailed(
+                "signature mismatch".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl SignatureVerifier for StripeVerifier {
+    async fn verify(&self, headers: &[(String, String)], body: &[u8]) -> Result<(), VerifyError> {
+        self.verify_at(headers, body, chrono::Utc::now().timestamp())
+    }
+}
+
+/// Slack request verifier.
+///
+/// The signature in `X-Slack-Signature` is
+/// `"v0=" + hex(HMAC-SHA256(secret, "v0:{timestamp}:{body}"))` where the
+/// timestamp comes from `X-Slack-Request-Timestamp` and must be within five
+/// minutes of the current time to limit replay.
+pub struct SlackVerifier {
+    secret: Vec<u8>,
+}
+
+impl SlackVerifier {
+    /// Create a Slack verifier from the app signing secret.
+    pub fn new(secret: Vec<u8>) -> Self {
+        Self { secret }
+    }
+
+    fn verify_at(
+        &self,
+        headers: &[(String, String)],
+        body: &[u8],
+        now: i64,
+    ) -> Result<(), VerifyError> {
+        const SIGNATURE_HEADER: &str = "X-Slack-Signature";
+        const TIMESTAMP_HEADER: &str = "X-Slack-Request-Timestamp";
+        let signature = find_header(headers, SIGNATURE_HEADER)
+            .ok_or_else(|| VerifyError::MissingHeader(SIGNATURE_HEADER.to_string()))?;
+        let timestamp = find_header(headers, TIMESTAMP_HEADER)
+            .ok_or_else(|| VerifyError::MissingHeader(TIMESTAMP_HEADER.to_string()))?;
+
+        let signature_hex = signature.strip_prefix("v0=").ok_or_else(|| {
+            VerifyError::InvalidSignature(
+                "header value does not start with expected prefix 'v0='".to_string(),
+            )
+        })?;
+        let provided_sig = hex::decode(signature_hex).map_err(|e| {
+            VerifyError::InvalidSignature(format!("failed to decode hex signature: {}", e))
+        })?;
+        check_timestamp(timestamp, now)?;
+
+        // Sign the timestamp exactly as received.
+        let mut mac = keyed_mac(&self.secret)?;
+        mac.update(b"v0:");
+        mac.update(timestamp.as_bytes());
+        mac.update(b":");
+        mac.update(body);
+        let computed = mac.finalize().into_bytes();
+
+        if computed.as_slice().ct_eq(&provided_sig).unwrap_u8() != 1 {
+            return Err(VerifyError::VerificationFailed(
+                "signature mismatch".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl SignatureVerifier for SlackVerifier {
+    async fn verify(&self, headers: &[(String, String)], body: &[u8]) -> Result<(), VerifyError> {
+        self.verify_at(headers, body, chrono::Utc::now().timestamp())
     }
 }
 
@@ -259,7 +434,8 @@ impl SignatureVerifier for JwtVerifier {
         // RS/PS/ES/EdDSA/none algorithm at the validator level and
         // neutralises the Marvin Attack reachability through this verifier.
         validation.algorithms = vec![jsonwebtoken::Algorithm::HS256];
-        validation.required_spec_claims = std::collections::HashSet::new();
+        // `exp` stays in the required claims (the library default): a token
+        // without an expiry would otherwise be valid forever.
 
         if let Some(ref issuer) = self.required_issuer {
             validation.set_issuer(&[issuer]);
@@ -303,9 +479,12 @@ impl SignatureVerifier for JwtVerifier {
 pub enum WebhookProvider {
     /// GitHub webhook — `X-Hub-Signature-256` header, `sha256=` prefix.
     GitHub,
-    /// Stripe webhook — `Stripe-Signature` header, no prefix.
+    /// Stripe webhook — `Stripe-Signature` header (`t=…,v1=…`), HMAC over
+    /// `"{t}.{body}"` with a five-minute timestamp tolerance.
     Stripe,
-    /// Slack Events API — `X-Slack-Signature` header, `v0=` prefix.
+    /// Slack Events API — `X-Slack-Signature` header (`v0=` prefix), HMAC
+    /// over `"v0:{timestamp}:{body}"` with `X-Slack-Request-Timestamp` and a
+    /// five-minute window.
     Slack,
     /// Custom webhook — `X-Signature` header, no prefix.
     Custom,
@@ -320,16 +499,8 @@ impl WebhookProvider {
                 "X-Hub-Signature-256".to_string(),
                 Some("sha256=".to_string()),
             )),
-            WebhookProvider::Stripe => Box::new(HmacVerifier::new(
-                secret.to_vec(),
-                "Stripe-Signature".to_string(),
-                None,
-            )),
-            WebhookProvider::Slack => Box::new(HmacVerifier::new(
-                secret.to_vec(),
-                "X-Slack-Signature".to_string(),
-                Some("v0=".to_string()),
-            )),
+            WebhookProvider::Stripe => Box::new(StripeVerifier::new(secret.to_vec())),
+            WebhookProvider::Slack => Box::new(SlackVerifier::new(secret.to_vec())),
             WebhookProvider::Custom => Box::new(HmacVerifier::new(
                 secret.to_vec(),
                 "X-Signature".to_string(),
@@ -435,6 +606,176 @@ mod tests {
 
         let headers = vec![("X-Hub-Signature-256".to_string(), sig)];
         assert!(verifier.verify(&headers, body).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_hmac_verifier_rejects_empty_secret() {
+        let body = b"hello world";
+        // A signature computed with the empty key must not be accepted.
+        let sig = compute_hmac_hex(b"", body);
+        let verifier = HmacVerifier::new(Vec::new(), "X-Signature".to_string(), None);
+        let headers = vec![("X-Signature".to_string(), sig)];
+        assert!(matches!(
+            verifier.verify(&headers, body).await,
+            Err(VerifyError::Configuration(_))
+        ));
+    }
+
+    const NOW: i64 = 1_700_000_000;
+
+    fn stripe_header(secret: &[u8], timestamp: i64, body: &[u8]) -> Vec<(String, String)> {
+        let mut signed = format!("{}.", timestamp).into_bytes();
+        signed.extend_from_slice(body);
+        vec![(
+            "Stripe-Signature".to_string(),
+            format!(
+                "t={},v1={},v0=ignored",
+                timestamp,
+                compute_hmac_hex(secret, &signed)
+            ),
+        )]
+    }
+
+    #[test]
+    fn test_stripe_verifier_scheme() {
+        let secret = b"whsec_test";
+        let body = b"{\"id\":\"evt_1\"}";
+        let verifier = StripeVerifier::new(secret.to_vec());
+
+        // Valid signature inside the tolerance.
+        let headers = stripe_header(secret, NOW - 10, body);
+        assert!(verifier.verify_at(&headers, body, NOW).is_ok());
+
+        // A plain HMAC of the body (the old behavior) is not a Stripe signature.
+        let plain = vec![(
+            "Stripe-Signature".to_string(),
+            compute_hmac_hex(secret, body),
+        )];
+        assert!(matches!(
+            verifier.verify_at(&plain, body, NOW),
+            Err(VerifyError::InvalidSignature(_))
+        ));
+
+        // Replay outside the five-minute tolerance.
+        let stale = stripe_header(secret, NOW - 301, body);
+        assert!(matches!(
+            verifier.verify_at(&stale, body, NOW),
+            Err(VerifyError::VerificationFailed(_))
+        ));
+
+        // Tampered body and wrong secret.
+        assert!(verifier.verify_at(&headers, b"{}", NOW).is_err());
+        let wrong = stripe_header(b"other", NOW, body);
+        assert!(verifier.verify_at(&wrong, body, NOW).is_err());
+
+        // Any one of several v1 entries may match (secret rotation).
+        let mut rotated = stripe_header(secret, NOW, body);
+        rotated[0].1 = rotated[0].1.replacen("v1=", "v1=00ff,v1=", 1);
+        assert!(verifier.verify_at(&rotated, body, NOW).is_ok());
+
+        // Empty secret is refused.
+        let empty = StripeVerifier::new(Vec::new());
+        assert!(matches!(
+            empty.verify_at(&stripe_header(b"", NOW, body), body, NOW),
+            Err(VerifyError::Configuration(_))
+        ));
+    }
+
+    fn slack_headers(secret: &[u8], timestamp: i64, body: &[u8]) -> Vec<(String, String)> {
+        let mut signed = format!("v0:{}:", timestamp).into_bytes();
+        signed.extend_from_slice(body);
+        vec![
+            (
+                "X-Slack-Request-Timestamp".to_string(),
+                timestamp.to_string(),
+            ),
+            (
+                "X-Slack-Signature".to_string(),
+                format!("v0={}", compute_hmac_hex(secret, &signed)),
+            ),
+        ]
+    }
+
+    #[test]
+    fn test_slack_verifier_scheme() {
+        let secret = b"slack-signing-secret";
+        let body = b"token=x&team_id=T1";
+        let verifier = SlackVerifier::new(secret.to_vec());
+
+        let headers = slack_headers(secret, NOW - 10, body);
+        assert!(verifier.verify_at(&headers, body, NOW).is_ok());
+
+        // A plain HMAC of the body (the old behavior) must be rejected.
+        let mut plain = headers.clone();
+        plain[1].1 = format!("v0={}", compute_hmac_hex(secret, body));
+        assert!(matches!(
+            verifier.verify_at(&plain, body, NOW),
+            Err(VerifyError::VerificationFailed(_))
+        ));
+
+        // Missing timestamp header.
+        assert!(matches!(
+            verifier.verify_at(&headers[1..], body, NOW),
+            Err(VerifyError::MissingHeader(_))
+        ));
+
+        // Replay outside the five-minute window, in either direction.
+        for skew in [-301, 301] {
+            let stale = slack_headers(secret, NOW + skew, body);
+            assert!(matches!(
+                verifier.verify_at(&stale, body, NOW),
+                Err(VerifyError::VerificationFailed(_))
+            ));
+        }
+
+        // Tampered body.
+        assert!(verifier.verify_at(&headers, b"token=y", NOW).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_stripe_and_slack_presets_use_provider_schemes() {
+        let secret = b"preset-secret";
+        let body = b"payload";
+        let now = chrono::Utc::now().timestamp();
+
+        let stripe = WebhookProvider::Stripe.verifier(secret);
+        assert!(stripe
+            .verify(&stripe_header(secret, now, body), body)
+            .await
+            .is_ok());
+
+        let slack = WebhookProvider::Slack.verifier(secret);
+        assert!(slack
+            .verify(&slack_headers(secret, now, body), body)
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_jwt_verifier_requires_exp_claim() {
+        use jsonwebtoken::{encode, EncodingKey, Header};
+
+        let secret = b"jwt-test-secret";
+        let claims = serde_json::json!({ "iss": "test-issuer", "aud": "test-audience" });
+        let token = encode(
+            &Header::default(),
+            &claims,
+            &EncodingKey::from_secret(secret).unwrap(),
+        )
+        .unwrap();
+
+        let verifier = JwtVerifier::new_hmac_with_audience(
+            secret.to_vec(),
+            "Authorization".to_string(),
+            Some("test-issuer".to_string()),
+            "test-audience".to_string(),
+        );
+
+        let headers = vec![("Authorization".to_string(), format!("Bearer {}", token))];
+        assert!(matches!(
+            verifier.verify(&headers, b"").await,
+            Err(VerifyError::VerificationFailed(_))
+        ));
     }
 
     #[tokio::test]

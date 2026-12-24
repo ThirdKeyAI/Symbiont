@@ -20,6 +20,40 @@ use std::str::FromStr;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
+/// Policies that name `action`'s id under another entity type, such as
+/// `Symbi::Action::"tool_call::x"` when the request asks with
+/// `Action::"tool_call::x"`. Cedar never matches them, and says nothing.
+///
+/// A `forbid` among them was written to stop this action, so it is returned
+/// as a reason to deny. A `permit` among them is logged: it only fails to
+/// allow.
+pub fn forbid_in_other_namespace(policies: &PolicySet, action: &EntityUid) -> Option<String> {
+    use cedar_policy::{ActionConstraint, Effect};
+    let mut refusal = None;
+    for policy in policies.policies() {
+        let named = match policy.action_constraint() {
+            ActionConstraint::Any => Vec::new(),
+            ActionConstraint::Eq(uid) => vec![uid],
+            ActionConstraint::In(uids) => uids,
+        };
+        for uid in named {
+            if uid.id() != action.id() || uid.type_name() == action.type_name() {
+                continue;
+            }
+            let message = format!(
+                "Cedar policy '{}' names {uid}, but this request asks with {action}; the policy cannot match",
+                policy.id()
+            );
+            if policy.effect() == Effect::Forbid {
+                refusal.get_or_insert(message);
+            } else {
+                tracing::warn!("{message}");
+            }
+        }
+    }
+    refusal
+}
+
 /// Build a Cedar `Context` from the loop's trusted context map. Empty map
 /// preserves the previous `Context::empty()` behavior. Trusted context is
 /// runtime-populated only (see `LoopState::trusted_context`).
@@ -281,6 +315,9 @@ impl CedarPolicyGate {
             };
         };
         let cedar_action = EntityUid::from_type_name_and_id(action_type, action_eid);
+        if let Some(reason) = forbid_in_other_namespace(&policy_set, &cedar_action) {
+            return LoopDecision::Deny { reason };
+        }
 
         let Ok(resource_type) = EntityTypeName::from_str(
             contract
@@ -340,29 +377,38 @@ impl CedarPolicyGate {
         let authorizer = Authorizer::new();
         let response = authorizer.is_authorized(&request, &policy_set, &entities);
 
+        // A policy that errors during evaluation is skipped by Cedar. If the
+        // erroring policy was a `forbid`, a broad `permit` would then win and
+        // the action would be allowed. Treat any evaluation error as a deny.
+        let errors: Vec<String> = response
+            .diagnostics()
+            .errors()
+            .map(|e| e.to_string())
+            .collect();
+        if !errors.is_empty() {
+            tracing::error!(
+                action = %action_name,
+                "Cedar policy evaluation errors: {}",
+                errors.join("; ")
+            );
+            return LoopDecision::Deny {
+                reason: format!(
+                    "Cedar denied action '{}' for agent {}: policy evaluation errors: {}",
+                    action_name,
+                    agent_id,
+                    errors.join("; ")
+                ),
+            };
+        }
+
         match response.decision() {
             Decision::Allow => LoopDecision::Allow,
-            Decision::Deny => {
-                let errors: Vec<String> = response
-                    .diagnostics()
-                    .errors()
-                    .map(|e| e.to_string())
-                    .collect();
-                let reason = if errors.is_empty() {
-                    format!(
-                        "Cedar denied action '{}' for agent {}",
-                        action_name, agent_id
-                    )
-                } else {
-                    format!(
-                        "Cedar denied action '{}' for agent {}: {}",
-                        action_name,
-                        agent_id,
-                        errors.join("; ")
-                    )
-                };
-                LoopDecision::Deny { reason }
-            }
+            Decision::Deny => LoopDecision::Deny {
+                reason: format!(
+                    "Cedar denied action '{}' for agent {}",
+                    action_name, agent_id
+                ),
+            },
         }
     }
 }
@@ -479,6 +525,42 @@ mod tests {
 
         let decision = gate.evaluate_action(&agent, &action, &test_state()).await;
         assert!(matches!(decision, LoopDecision::Deny { .. }));
+    }
+
+    #[tokio::test]
+    async fn test_erroring_forbid_denies_despite_broad_permit() {
+        let gate = CedarPolicyGate::deny_by_default();
+
+        gate.add_policy(CedarPolicy {
+            name: "allow_everything".into(),
+            source: r#"permit(principal, action, resource);"#.into(),
+            active: true,
+        })
+        .await;
+        // `context.missing_field` does not exist, so this forbid errors at
+        // evaluation time. Cedar skips it; the gate must not.
+        gate.add_policy(CedarPolicy {
+            name: "forbid_on_missing_field".into(),
+            source:
+                r#"forbid(principal, action, resource) when { context.missing_field like "x" };"#
+                    .into(),
+            active: true,
+        })
+        .await;
+
+        let agent = AgentId::new();
+        let action = ProposedAction::Respond {
+            content: "hello".into(),
+        };
+
+        let decision = gate.evaluate_action(&agent, &action, &test_state()).await;
+        match decision {
+            LoopDecision::Deny { reason } => {
+                assert!(reason.contains("policy evaluation errors"), "{reason}");
+                assert!(reason.contains("policy1"), "{reason}");
+            }
+            other => panic!("expected deny, got {other:?}"),
+        }
     }
 
     #[tokio::test]
@@ -782,5 +864,29 @@ mod tests {
             gate.evaluate_action(&agent, &tool, &test_state()).await,
             LoopDecision::Allow
         ));
+    }
+
+    #[test]
+    fn forbid_written_for_another_namespace_is_a_refusal() {
+        let action = EntityUid::from_str(r#"Action::"tool_call::list_agents""#).unwrap();
+        let other: PolicySet = r#"
+            forbid(principal, action == Symbi::Action::"tool_call::list_agents", resource);
+            permit(principal, action == Action::"tool_call::list_agents", resource);
+        "#
+        .parse()
+        .unwrap();
+        let reason = forbid_in_other_namespace(&other, &action).unwrap();
+        assert!(reason.contains("Symbi::Action"), "{reason}");
+
+        // A permit in the other form only fails to allow; the right form and
+        // other actions are left alone.
+        let fine: PolicySet = r#"
+            permit(principal, action == Symbi::Action::"tool_call::list_agents", resource);
+            forbid(principal, action == Action::"tool_call::list_agents", resource);
+            forbid(principal, action in [Symbi::Action::"tool_call::shell"], resource);
+        "#
+        .parse()
+        .unwrap();
+        assert!(forbid_in_other_namespace(&fine, &action).is_none());
     }
 }

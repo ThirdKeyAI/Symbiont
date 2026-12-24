@@ -198,8 +198,11 @@ demonstrate what Symbiont actually does, so start here.
 The commands below run in a new temporary directory, so nothing is written into
 the directory you started from; `cd -` takes you back.
 
-**Evaluate a policy.** The Cedar gate is the same one the runtime wires into
-the live reasoning loop:
+**Evaluate a policy.** This is the Cedar engine the runtime wires into the
+live reasoning loop. The two ask in different forms: `symbi policy evaluate`
+uses `Symbi::Action::"tool_call::<tool>"`, and the reasoning loop uses
+`Action::"tool_call::<tool>"`. A `forbid` written in the other form is treated
+as a denial, not ignored:
 
 ```bash
 cd "$(mktemp -d)"

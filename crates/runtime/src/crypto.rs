@@ -598,8 +598,8 @@ impl KeyUtils {
         // the mode is not enforced.
         #[cfg(unix)]
         let mut file = {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let file = std::fs::OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(true)
@@ -607,7 +607,17 @@ impl KeyUtils {
                 .open(path)
                 .map_err(|e| CryptoError::InvalidKey {
                     message: format!("Failed to create key file {}: {e}", path.display()),
-                })?
+                })?;
+            // `mode` only applies when the file is created. Tighten a file
+            // that already existed before the key is written into it.
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| CryptoError::InvalidKey {
+                    message: format!(
+                        "Failed to restrict permissions on key file {}: {e}",
+                        path.display()
+                    ),
+                })?;
+            file
         };
         #[cfg(not(unix))]
         let mut file = std::fs::File::create(path).map_err(|e| CryptoError::InvalidKey {
@@ -740,6 +750,30 @@ mod tests {
         let decrypted = crypto.decrypt(&encrypted, &key).unwrap();
 
         assert_eq!(plaintext, decrypted.as_slice());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_key_to_file_tightens_an_existing_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("master.key");
+
+        // A key file left behind with permissive modes.
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        KeyUtils::write_key_to_file(&path, "new-key").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new-key");
+
+        // A freshly created key file is owner-only as well.
+        let fresh = dir.path().join("nested").join("fresh.key");
+        KeyUtils::write_key_to_file(&fresh, "fresh-key").unwrap();
+        let mode = std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 
     #[test]

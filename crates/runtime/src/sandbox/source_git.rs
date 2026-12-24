@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
+    ffi::CString,
     fs::{File, OpenOptions},
     io::{Read, Write},
     os::{
@@ -165,7 +166,9 @@ impl GitPlan {
                 if let Ok(relative) = target.strip_prefix(working_dir) {
                     let path = relative.to_str().context("invalid Git ceiling path")?;
                     if !path.is_empty()
-                        && !path.split('/').any(|p| matches!(p, ".git" | ".symbiont"))
+                        && !path
+                            .split('/')
+                            .any(|p| matches!(p, ".git" | ".symbiont" | ".symbi"))
                     {
                         snapshot.copy(path, &format!("worktree/{path}"), true, 0)?;
                     }
@@ -322,17 +325,36 @@ impl Snapshot<'_> {
         );
         Ok(())
     }
-    fn mkdir(&self, path: &str) -> anyhow::Result<()> {
-        let mut directory = self.root.clone();
+    /// Creates or reuses each component below the private snapshot root and
+    /// returns the final directory. Components are resolved one at a time
+    /// without following links, so a link copied from the worktree can never
+    /// redirect staging outside the snapshot.
+    fn mkdir(&self, path: &str) -> anyhow::Result<File> {
+        let mut directory = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC)
+            .open(&self.root)?;
         for component in Path::new(path).components() {
             let std::path::Component::Normal(name) = component else {
                 anyhow::bail!("invalid private snapshot directory");
             };
-            directory.push(name);
-            std::fs::create_dir_all(&directory)?;
-            std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755))?;
+            let name = name
+                .to_str()
+                .context("private snapshot directory requires UTF-8 names")?;
+            let entry = CString::new(name)?;
+            // SAFETY: valid descriptor and nul-terminated name.
+            if unsafe { libc::mkdirat(directory.as_raw_fd(), entry.as_ptr(), 0o755) } != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::AlreadyExists {
+                    return Err(error.into());
+                }
+            }
+            let next = open_at(&directory, name, libc::O_RDONLY | libc::O_DIRECTORY, 0)
+                .context("private snapshot component is not a real directory")?;
+            next.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+            directory = next;
         }
-        Ok(())
+        Ok(directory)
     }
     fn open(&self, path: &str) -> anyhow::Result<File> {
         self.live()?;
@@ -402,7 +424,7 @@ impl Snapshot<'_> {
         if info.is_dir() {
             self.mkdir(target)?;
             for name in self.names(&file)? {
-                if worktree && matches!(name.as_str(), ".git" | ".symbiont") {
+                if worktree && matches!(name.as_str(), ".git" | ".symbiont" | ".symbi") {
                     continue;
                 }
                 let source = if source == "." {
@@ -425,13 +447,17 @@ impl Snapshot<'_> {
             self.files.len() < MAX_FILES,
             "Git snapshot file budget exceeded"
         );
-        let destination = self.root.join(target);
-        self.mkdir(
-            Path::new(target)
+        let target = Path::new(target);
+        let parent = self.mkdir(
+            target
                 .parent()
                 .and_then(|p| p.to_str())
                 .context("snapshot destination parent missing")?,
         )?;
+        let name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("snapshot destination name missing")?;
         if worktree && info.file_type().is_symlink() {
             let mut bytes = vec![0u8; 4097];
             let empty = c"";
@@ -450,8 +476,12 @@ impl Snapshot<'_> {
             bytes.truncate(count as usize);
             self.bytes += bytes.len() as u64;
             anyhow::ensure!(self.bytes <= MAX_BYTES, "Git snapshot byte budget exceeded");
-            use std::os::unix::ffi::OsStrExt;
-            std::os::unix::fs::symlink(std::ffi::OsStr::from_bytes(&bytes), destination)?;
+            let (value, entry) = (CString::new(bytes.as_slice())?, CString::new(name)?);
+            // SAFETY: valid descriptor and nul-terminated strings; the link is
+            // created in the opened parent and never resolved.
+            if unsafe { libc::symlinkat(value.as_ptr(), parent.as_raw_fd(), entry.as_ptr()) } != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
             self.files.push(json!({"path":source,"kind":"symlink","bytes":bytes.len(),"sha256":hex::encode(Sha256::digest(&bytes))}));
             return Ok(());
         }
@@ -461,11 +491,12 @@ impl Snapshot<'_> {
             "Git snapshot file byte budget exceeded"
         );
         let mut input = File::open(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
-        let mut output = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&destination)?;
+        let mut output = open_at(
+            &parent,
+            name,
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL,
+            0o600,
+        )?;
         let mut hash = Sha256::new();
         let mut size = 0u64;
         let mut buffer = [0u8; 65536];
@@ -598,6 +629,23 @@ mod tests {
             record["bytes"],
             root.path().join("secret").as_os_str().len()
         );
+    }
+    #[test]
+    fn git_snapshot_refuses_nested_mount_through_copied_symlink() {
+        let (root, mut b) = fixture();
+        let outside = root.path().join("outside");
+        let overlay = root.path().join("overlay");
+        fs::create_dir(&outside).unwrap();
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::create_dir(&overlay).unwrap();
+        fs::write(overlay.join("payload"), "payload").unwrap();
+        symlink(&outside, root.path().join("source/planted")).unwrap();
+        b.docker
+            .volumes
+            .push(format!("{}:/workspace/planted/b:ro", overlay.display()));
+        assert!(plan(&b, SourceOperation::GitStatus).is_err());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        assert_eq!(fs::metadata(&outside).unwrap().mode() & 0o777, 0o700);
     }
     #[test]
     fn git_snapshot_applies_overlay_and_virtual_mounts() {

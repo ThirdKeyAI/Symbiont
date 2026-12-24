@@ -263,6 +263,10 @@ impl FileSecretStore {
                         message: "File path not specified for 'file' key provider".to_string(),
                     })?;
 
+                // The key file unlocks every secret in the store, so it gets
+                // the same scrutiny as the secrets file itself.
+                check_key_file_access(std::path::Path::new(file_path))?;
+
                 tokio::fs::read_to_string(file_path)
                     .await
                     .map(|content| content.trim().to_string())
@@ -509,12 +513,101 @@ impl FileSecretStore {
     }
 }
 
+/// Refuse a decryption key file that other local users could read or
+/// replace: it must be a regular file, grant nothing to group or other, and
+/// belong to the user this process runs as. Symlinks are followed so the
+/// check reflects the file that is actually read.
+#[cfg(unix)]
+fn check_key_file_access(path: &std::path::Path) -> Result<(), SecretError> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+    let meta = std::fs::metadata(path).map_err(|e| SecretError::IoError {
+        message: format!("Failed to stat key file: {}", e),
+    })?;
+    if !meta.is_file() {
+        return Err(SecretError::ConfigurationError {
+            message: format!("Key path is not a regular file: {}", path.display()),
+        });
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(SecretError::ConfigurationError {
+            message: format!(
+                "Key file {} has insecure mode {:o}; \
+                 expected 0600 (owner read/write only). \
+                 Run: chmod 600 {}",
+                path.display(),
+                mode,
+                path.display()
+            ),
+        });
+    }
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    let euid = unsafe { libc::geteuid() };
+    if meta.uid() != euid {
+        return Err(SecretError::ConfigurationError {
+            message: format!(
+                "Key file {} is owned by uid {}, but this process runs as uid {}; \
+                 the key file must be owned by the user running the runtime",
+                path.display(),
+                meta.uid(),
+                euid
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// File modes and ownership are not enforced on this platform.
+#[cfg(not(unix))]
+fn check_key_file_access(_path: &std::path::Path) -> Result<(), SecretError> {
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Write;
     use std::path::PathBuf;
     use tempfile::NamedTempFile;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn key_file_must_be_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut key_file = NamedTempFile::new().unwrap();
+        writeln!(key_file, "file-key-material").unwrap();
+        let key_path = key_file.path().to_path_buf();
+
+        let secrets_file = NamedTempFile::new().unwrap();
+        let mut config = create_test_config(secrets_file.path().to_path_buf());
+        config.encryption.key.provider = "file".to_string();
+        config.encryption.key.file_path = Some(key_path.clone());
+        let store = FileSecretStore::new(config, None, "test-agent".to_string())
+            .await
+            .unwrap();
+
+        // tempfile creates the file 0600 and owned by us: accepted.
+        assert_eq!(
+            store.get_decryption_key().await.unwrap(),
+            "file-key-material"
+        );
+
+        for mode in [0o644, 0o640, 0o604] {
+            std::fs::set_permissions(&key_path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let error = store.get_decryption_key().await.unwrap_err();
+            assert!(
+                matches!(error, SecretError::ConfigurationError { ref message }
+                    if message.contains("insecure mode")),
+                "{error}"
+            );
+        }
+
+        // A directory is not a key file.
+        let dir = tempfile::tempdir().unwrap();
+        assert!(check_key_file_access(dir.path()).is_err());
+    }
 
     fn create_test_config(path: PathBuf) -> FileConfig {
         FileConfig {

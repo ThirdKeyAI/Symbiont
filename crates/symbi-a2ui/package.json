@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "node --test tests/ws-client.test.mjs"
+    "test": "node --test tests/ws-client.test.mjs tests/markdown-sanitize.test.mjs"
   },
   "dependencies": {
     "dompurify": "^3.5.1",

@@ -10,6 +10,7 @@ required = true
 # and punctuation exactly. The broker bounds it to 1024 bytes.
 type = "literal_text"
 pattern = "(?s).{1,1024}"
+allow_leading_dash = true
 description = "Literal UTF-8 text, at most 1024 bytes"
 [source]
 operation = "grep_files"

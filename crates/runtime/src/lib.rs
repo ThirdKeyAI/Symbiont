@@ -1484,7 +1484,10 @@ impl RuntimeApiProvider for AgentRuntime {
         entry.reported_state = heartbeat.state;
 
         if let Some(metadata) = heartbeat.metadata {
-            entry.metadata.extend(metadata);
+            // Bounded merge: heartbeats repeat, so unbounded metadata would
+            // grow the agent record without limit.
+            api::types::merge_heartbeat_metadata(&mut entry.metadata, metadata)
+                .map_err(RuntimeError::Internal)?;
         }
         if let Some(last_result) = heartbeat.last_result {
             entry.last_result = Some(last_result);

@@ -255,9 +255,10 @@ impl SagaOrchestrator {
             match result {
                 Ok(output) => {
                     // Record successful outcome for Final steps
+                    let mut outcome_error = None;
                     if let Some(key) = &idempotency_key {
                         if let Some(cp) = &checkpoint {
-                            let _ = cp.record_outcome(key, true).await;
+                            outcome_error = cp.record_outcome(key, true).await.err();
                         }
                     }
 
@@ -268,15 +269,32 @@ impl SagaOrchestrator {
                         error: None,
                     });
 
+                    if let Some(e) = outcome_error {
+                        // The irreversible step ran, so nothing is
+                        // compensated; stop rather than continue with an
+                        // unrecorded outcome.
+                        return SagaResult {
+                            success: false,
+                            step_results,
+                            compensation_results: Vec::new(),
+                            summary: format!(
+                                "Final step '{}' executed but its outcome could not be \
+                                 recorded: {}",
+                                step.name, e
+                            ),
+                        };
+                    }
+
                     if step.classification == StepClassification::Compensatable {
                         completed_compensatable.push(step);
                     }
                 }
                 Err(error) => {
                     // Record failed outcome for Final steps
+                    let mut outcome_error = None;
                     if let Some(key) = &idempotency_key {
                         if let Some(cp) = &checkpoint {
-                            let _ = cp.record_outcome(key, false).await;
+                            outcome_error = cp.record_outcome(key, false).await.err();
                         }
                     }
 
@@ -295,7 +313,14 @@ impl SagaOrchestrator {
                         success: false,
                         step_results,
                         compensation_results,
-                        summary: format!("Saga failed at step '{}': {}", step.name, error),
+                        summary: match outcome_error {
+                            None => format!("Saga failed at step '{}': {}", step.name, error),
+                            Some(e) => format!(
+                                "Saga failed at step '{}': {}; its outcome could not be \
+                                 recorded: {}",
+                                step.name, error, e
+                            ),
+                        },
                     };
                 }
             }
@@ -312,8 +337,10 @@ impl SagaOrchestrator {
     /// Recover pending Final steps from a checkpoint.
     ///
     /// Returns the list of Final steps that were intended but never got an
-    /// outcome recorded (e.g., due to process crash). The caller can then
-    /// decide to re-execute or report them.
+    /// outcome recorded (e.g., due to process crash). A Final step is
+    /// irreversible and may already have taken effect, so it is never
+    /// re-executed here: it is reported as an unsuccessful result and its
+    /// intent stays pending for an operator to resolve.
     pub async fn recover<F, Fut>(
         checkpoint: &dyn SagaCheckpoint,
         executor: F,
@@ -326,11 +353,25 @@ impl SagaOrchestrator {
         let mut results = Vec::new();
 
         for (step, key) in &pending {
+            if step.classification == StepClassification::Final {
+                results.push(StepResult {
+                    name: format!("recover:{}", step.name),
+                    success: false,
+                    output: String::new(),
+                    error: Some(
+                        "Final step has no recorded outcome and may already have taken effect; \
+                         not re-executed"
+                            .into(),
+                    ),
+                });
+                continue;
+            }
+
             let result =
                 executor(step.action.tool_name.clone(), step.action.arguments.clone()).await;
 
             let success = result.is_ok();
-            let _ = checkpoint.record_outcome(key, success).await;
+            checkpoint.record_outcome(key, success).await?;
 
             results.push(StepResult {
                 name: format!("recover:{}", step.name),
@@ -613,7 +654,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_recovery_re_executes_pending_final_step() {
+    async fn test_recovery_never_re_executes_pending_final_step() {
         let checkpoint = Arc::new(InMemoryCheckpoint::new());
 
         // Simulate a crash: intent recorded, no outcome
@@ -622,20 +663,23 @@ mod tests {
         checkpoint.record_intent(&step, &key).await.unwrap();
 
         // Recover
-        let results = SagaOrchestrator::recover(checkpoint.as_ref(), |_tool, _args| async {
-            Ok("recovered".to_string())
+        let executed = std::sync::atomic::AtomicBool::new(false);
+        let results = SagaOrchestrator::recover(checkpoint.as_ref(), |_tool, _args| {
+            executed.store(true, std::sync::atomic::Ordering::SeqCst);
+            async { Ok("recovered".to_string()) }
         })
         .await
         .unwrap();
 
+        assert!(!executed.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(results.len(), 1);
-        assert!(results[0].success);
+        assert!(!results[0].success);
         assert_eq!(results[0].name, "recover:deploy");
-        assert_eq!(results[0].output, "recovered");
+        assert!(results[0].error.is_some());
 
-        // After recovery, no more pending intents
+        // The intent stays pending until an operator resolves it
         let pending = checkpoint.pending_intents().await.unwrap();
-        assert!(pending.is_empty());
+        assert_eq!(pending.len(), 1);
     }
 
     #[tokio::test]

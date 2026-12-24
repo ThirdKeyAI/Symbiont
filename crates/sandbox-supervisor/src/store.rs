@@ -31,9 +31,18 @@ pub enum Phase {
     Created {
         container_id: String,
     },
-    /// No acknowledgement proves the daemon finished creation. Absence is
-    /// insufficient to delete this tombstone: the operation can arrive later.
+    /// No acknowledgement proves the daemon finished creation. One absent
+    /// lookup is insufficient to delete this tombstone, because the operation
+    /// can arrive later; the service releases it only after the daemon has
+    /// reported the lease absent for a whole grace period.
     Uncertain,
+    /// The lease of an unresolved creation was released at `since` (seconds
+    /// since the Unix epoch). The record holds no capacity and no staging,
+    /// and `records` does not list it. It stays on disk so that a container
+    /// which surfaces later is still removed after the service restarts.
+    Released {
+        since: u64,
+    },
     VmCreating,
     VmCreated {
         pid: u32,
@@ -111,6 +120,12 @@ impl Record {
                 }
             }
             _ => {}
+        }
+        if matches!(self.state, Phase::Released { .. }) {
+            anyhow::ensure!(
+                self.resources.is_none() && self.jail.is_none() && self.staging.is_empty(),
+                "released lease must hold no capacity"
+            );
         }
         if let Some(origin) = &self.origin {
             origin.validate()?;
@@ -240,12 +255,40 @@ impl Store {
         read_records(&self.root, &self.directory)
     }
 
+    /// Released leases that are still watched for a late container.
+    pub fn released(&self) -> anyhow::Result<Vec<Record>> {
+        self.check_identity()?;
+        Ok(read_all(&self.root, &self.directory)?.1)
+    }
+
+    /// Replaces the record of an unresolved creation with a watch for a late
+    /// container, in one rename. When the watch list is full the record is
+    /// removed instead, so capacity is always given back.
+    pub fn release(&self, record: &Record, since: u64) -> anyhow::Result<()> {
+        if self.released()?.len() >= MAX_RECORDS {
+            return self.remove(record.lease);
+        }
+        self.write(&Record {
+            state: Phase::Released { since },
+            resources: None,
+            jail: None,
+            staging: Vec::new(),
+            ..record.clone()
+        })
+    }
+
     pub fn insert(&self, record: &Record) -> anyhow::Result<()> {
-        let records = self.records()?;
+        self.check_identity()?;
+        let (records, released) = read_all(&self.root, &self.directory)?;
         if records.len() >= MAX_RECORDS {
             anyhow::bail!("durable lease capacity exhausted");
         }
-        if records.iter().any(|r| r.lease == record.lease) {
+        // A released lease is still watched under its identity.
+        if records
+            .iter()
+            .chain(&released)
+            .any(|r| r.lease == record.lease)
+        {
             anyhow::bail!("lease identity already registered");
         }
         let resources = record
@@ -336,8 +379,15 @@ impl Store {
     }
 }
 
+/// Live lease records. Released leases hold nothing and are left out.
 pub(crate) fn read_records(root: &Path, directory: &File) -> anyhow::Result<Vec<Record>> {
+    Ok(read_all(root, directory)?.0)
+}
+
+/// Live records and released ones, each bounded by `MAX_RECORDS`.
+fn read_all(root: &Path, directory: &File) -> anyhow::Result<(Vec<Record>, Vec<Record>)> {
     let mut records = Vec::new();
+    let mut released = Vec::new();
     for entry in std::fs::read_dir(root)? {
         let entry = entry?;
         let filename = entry.file_name();
@@ -368,12 +418,16 @@ pub(crate) fn read_records(root: &Path, directory: &File) -> anyhow::Result<Vec<
         if record.lease != lease {
             anyhow::bail!("lease record identity mismatch");
         }
-        records.push(record);
-        if records.len() > MAX_RECORDS {
+        if matches!(record.state, Phase::Released { .. }) {
+            released.push(record);
+        } else {
+            records.push(record);
+        }
+        if records.len() > MAX_RECORDS || released.len() > MAX_RECORDS {
             anyhow::bail!("lease store capacity exceeded");
         }
     }
-    Ok(records)
+    Ok((records, released))
 }
 
 fn open_record_file(directory: &File, name: &str) -> std::io::Result<Option<File>> {
@@ -518,6 +572,36 @@ mod tests {
         assert!(store.records().unwrap().is_empty());
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(store.check_identity().is_err());
+    }
+
+    #[test]
+    fn released_lease_survives_reopen_and_holds_no_capacity() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("state");
+        let store = Store::open(&root).unwrap().unwrap();
+        let record = record();
+        store.insert(&record).unwrap();
+        store.release(&record, 1_000).unwrap();
+        assert!(store.records().unwrap().is_empty());
+        drop(store);
+
+        let store = Store::open(&root).unwrap().unwrap();
+        let released = store.released().unwrap();
+        assert_eq!(released.len(), 1);
+        assert_eq!(released[0].lease, record.lease);
+        assert!(matches!(
+            released[0].state,
+            Phase::Released { since: 1_000 }
+        ));
+        assert!(released[0].resources.is_none() && released[0].staging.is_empty());
+        // The watch does not block a new lease, and removal ends it.
+        let mut next = record.clone();
+        next.lease = uuid::Uuid::new_v4();
+        next.name = format!("symbi-{}", next.lease);
+        store.insert(&next).unwrap();
+        assert!(store.insert(&record).is_err());
+        store.remove(record.lease).unwrap();
+        assert!(store.released().unwrap().is_empty());
     }
 
     #[test]

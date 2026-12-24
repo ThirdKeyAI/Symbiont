@@ -38,6 +38,18 @@ impl EscalationGate {
         }
     }
 
+    /// Whether `tool` is covered by the approval list. A listed name matches
+    /// itself and every `<name>.<command>` sub-command, because session and
+    /// browser tools are exposed to the model under those dotted names.
+    fn requires_approval(&self, tool: &str) -> bool {
+        self.config.require_approval_tools.iter().any(|listed| {
+            listed == tool
+                || tool
+                    .strip_prefix(listed.as_str())
+                    .is_some_and(|rest| rest.starts_with('.'))
+        })
+    }
+
     /// Extract the tool name from a `ProposedAction`, if it is a `ToolCall`
     /// or a `Delegate` (which originates from a `delegate` tool call and
     /// must remain subject to the same approval allowlist).
@@ -63,8 +75,7 @@ impl ReasoningPolicyGate for EscalationGate {
         let needs_approval = prepared
             .contract()
             .is_some_and(|contract| contract.requires_approval)
-            || Self::tool_name(prepared.action())
-                .is_some_and(|name| self.config.require_approval_tools.contains(&name));
+            || Self::tool_name(prepared.action()).is_some_and(|name| self.requires_approval(&name));
         if !needs_approval {
             return self.inner.approve_prepared(prepared, state, config).await;
         }
@@ -123,7 +134,7 @@ impl ReasoningPolicyGate for EscalationGate {
         let tool = Self::tool_name(action);
         let needs_approval = tool
             .as_deref()
-            .map(|t| self.config.require_approval_tools.iter().any(|r| r == t))
+            .map(|t| self.requires_approval(t))
             .unwrap_or(false);
 
         if !needs_approval {
@@ -239,6 +250,22 @@ mod tests {
             .await;
         assert!(matches!(d, LoopDecision::Allow));
         assert!(q.list_pending_async().await.is_empty());
+    }
+
+    #[test]
+    fn listed_base_name_covers_dotted_sub_commands() {
+        let gate = EscalationGate::new(
+            Arc::new(AlwaysAllow),
+            Arc::new(EscalationQueue::new()),
+            config(),
+        );
+        assert!(gate.requires_approval("http_post"));
+        assert!(gate.requires_approval("http_post.send"));
+        assert!(gate.requires_approval("http_post.session.close"));
+        // A shared prefix without the separator is a different tool.
+        assert!(!gate.requires_approval("http_post_raw"));
+        assert!(!gate.requires_approval("http"));
+        assert!(!gate.requires_approval("read_file"));
     }
 
     fn delegate_action(call_id: &str, target: &str) -> ProposedAction {

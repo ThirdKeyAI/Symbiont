@@ -569,6 +569,51 @@ pub struct HeartbeatRequest {
     pub agentpin_jwt: Option<String>,
 }
 
+/// Maximum number of metadata entries kept per external agent.
+#[cfg(feature = "http-api")]
+pub const MAX_HEARTBEAT_METADATA_ENTRIES: usize = 64;
+/// Maximum length in bytes of a heartbeat metadata key.
+#[cfg(feature = "http-api")]
+pub const MAX_HEARTBEAT_METADATA_KEY_BYTES: usize = 256;
+/// Maximum length in bytes of a heartbeat metadata value.
+#[cfg(feature = "http-api")]
+pub const MAX_HEARTBEAT_METADATA_VALUE_BYTES: usize = 4096;
+
+/// Merge a heartbeat's metadata into an agent's stored metadata, bounded.
+///
+/// Heartbeats arrive repeatedly from external agents and their metadata
+/// accumulates, so the stored map is capped in entry count and entry size.
+/// On violation nothing is merged and a description is returned.
+#[cfg(feature = "http-api")]
+pub fn merge_heartbeat_metadata(
+    stored: &mut std::collections::HashMap<String, String>,
+    update: std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    let mut new_keys = 0usize;
+    for (key, value) in &update {
+        if key.len() > MAX_HEARTBEAT_METADATA_KEY_BYTES {
+            return Err(format!(
+                "heartbeat metadata key exceeds {MAX_HEARTBEAT_METADATA_KEY_BYTES} bytes"
+            ));
+        }
+        if value.len() > MAX_HEARTBEAT_METADATA_VALUE_BYTES {
+            return Err(format!(
+                "heartbeat metadata value exceeds {MAX_HEARTBEAT_METADATA_VALUE_BYTES} bytes"
+            ));
+        }
+        if !stored.contains_key(key) {
+            new_keys += 1;
+        }
+    }
+    if stored.len().saturating_add(new_keys) > MAX_HEARTBEAT_METADATA_ENTRIES {
+        return Err(format!(
+            "heartbeat metadata exceeds {MAX_HEARTBEAT_METADATA_ENTRIES} entries"
+        ));
+    }
+    stored.extend(update);
+    Ok(())
+}
+
 /// Push event request from an external agent.
 #[cfg(feature = "http-api")]
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -701,6 +746,35 @@ mod external_agent_tests {
         assert!(state.last_heartbeat.is_none());
         assert_eq!(state.reported_state, crate::types::AgentState::Created);
         assert!(state.events.is_empty());
+    }
+
+    #[test]
+    fn heartbeat_metadata_merge_is_bounded() {
+        use std::collections::HashMap;
+        let pair = |k: &str, v: &str| HashMap::from([(k.to_string(), v.to_string())]);
+
+        let mut stored = HashMap::new();
+        assert!(merge_heartbeat_metadata(&mut stored, pair("region", "us-east-1")).is_ok());
+        assert_eq!(stored.get("region").map(String::as_str), Some("us-east-1"));
+
+        // Oversized keys and values are refused and nothing is merged.
+        let long_key = "k".repeat(MAX_HEARTBEAT_METADATA_KEY_BYTES + 1);
+        assert!(merge_heartbeat_metadata(&mut stored, pair(&long_key, "v")).is_err());
+        let long_value = "v".repeat(MAX_HEARTBEAT_METADATA_VALUE_BYTES + 1);
+        assert!(merge_heartbeat_metadata(&mut stored, pair("big", &long_value)).is_err());
+        assert_eq!(stored.len(), 1);
+
+        // Repeated heartbeats cannot grow the map past the entry cap.
+        for i in 1..MAX_HEARTBEAT_METADATA_ENTRIES {
+            assert!(merge_heartbeat_metadata(&mut stored, pair(&format!("k{i}"), "v")).is_ok());
+        }
+        assert_eq!(stored.len(), MAX_HEARTBEAT_METADATA_ENTRIES);
+        assert!(merge_heartbeat_metadata(&mut stored, pair("one-more", "v")).is_err());
+        assert_eq!(stored.len(), MAX_HEARTBEAT_METADATA_ENTRIES);
+
+        // Existing keys can still be updated at the cap.
+        assert!(merge_heartbeat_metadata(&mut stored, pair("region", "eu-west-1")).is_ok());
+        assert_eq!(stored.get("region").map(String::as_str), Some("eu-west-1"));
     }
 
     #[test]

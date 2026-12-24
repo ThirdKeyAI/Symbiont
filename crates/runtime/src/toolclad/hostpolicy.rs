@@ -345,6 +345,27 @@ pub fn non_public_net_reason(net: &IpNet) -> Option<(String, &'static str)> {
         })
 }
 
+/// True if `net` overlaps a range that the HTTP egress guard
+/// ([`crate::net_guard::is_non_public_ip`]) refuses and the tables above do
+/// not list: multicast, and for IPv6 the IPv4-compatible image (`::a.b.c.d`)
+/// of every blocked IPv4 range. With this, a CIDR under `block_internal`
+/// never contains an address that [`enforce_ip_policy`] refuses.
+pub fn guard_refuses_net(net: &IpNet) -> bool {
+    const MULTICAST_V4: BlockedRange4 = r4(224, 0, 0, 0, 4, "");
+    const MULTICAST_V6: BlockedRange6 = r6(0xff00, 0, 0, 0, 0, 0, 0, 0, 8, "");
+    if net_overlaps_v4_range(net, &MULTICAST_V4) || net_overlaps_v6_range(net, &MULTICAST_V6) {
+        return true;
+    }
+    let IpAddr::V6(a) = net.addr else {
+        return false;
+    };
+    ALWAYS_BLOCKED_V4
+        .iter()
+        .chain(BLOCK_INTERNAL_V4)
+        .chain([&MULTICAST_V4])
+        .any(|r| v6_overlaps(a, net.prefix, r.net.to_ipv6_compatible(), 96 + r.prefix))
+}
+
 /// Enforce the egress policy for a CIDR target on behalf of argument `name`.
 /// The whole range is tested for overlap with each blocked prefix: a range
 /// that contains, is contained in, or is any blocked range is refused, so a
@@ -360,6 +381,11 @@ pub fn enforce_cidr_policy(name: &str, net: &IpNet, block_internal: bool) -> Res
         if let Some((range, reason)) = non_public_net_reason(net) {
             return Err(format!(
                 "argument '{name}' target range overlaps {range}, which {reason} (blocked by block_internal policy)"
+            ));
+        }
+        if guard_refuses_net(net) {
+            return Err(format!(
+                "argument '{name}' target range overlaps a non-public range (blocked by block_internal policy)"
             ));
         }
     }
@@ -617,8 +643,9 @@ pub fn enforce_resolved_host_policy_with(
 /// literal — the validators handle literals and CIDRs first):
 ///
 /// 1. internal-name denylist — always refused;
-/// 2. embedded IP literal — the host is treated as that address under the
-///    range policy, and if the policy allows it the host is accepted as is;
+/// 2. embedded IP literal — the embedded address must pass the range policy;
+///    passing it does not accept the host, because the name's real records
+///    need not match the address it spells;
 /// 3. under `block_internal`, DNS resolution with the range policy applied
 ///    to every answer, failing closed when the name does not resolve.
 pub fn enforce_hostname_policy(name: &str, host: &str, block_internal: bool) -> Result<(), String> {
@@ -628,7 +655,7 @@ pub fn enforce_hostname_policy(name: &str, host: &str, block_internal: bool) -> 
         ));
     }
     if let Some(ip) = embedded_ip_literal(host) {
-        return enforce_ip_policy(name, &IpAddr::V4(ip), block_internal);
+        enforce_ip_policy(name, &IpAddr::V4(ip), block_internal)?;
     }
     if block_internal {
         return enforce_resolved_host_policy(name, host);
@@ -808,6 +835,27 @@ mod tests {
         let exact6 = r6(0, 0, 0, 0, 0, 0, 0, 1, 128, "exact");
         assert!(v6_in_range(Ipv6Addr::LOCALHOST, &exact6));
         assert!(!v6_in_range(Ipv6Addr::new(0, 0, 0, 0, 0, 0, 0, 2), &exact6));
+    }
+
+    #[test]
+    fn cidr_policy_covers_what_the_egress_guard_refuses() {
+        for cidr in [
+            "224.0.0.0/4",
+            "239.1.0.0/16",
+            "ff00::/8",
+            "::10.0.0.0/104",
+            // ::2 is 0.0.0.2 in IPv4-compatible form, which the IP rule refuses.
+            "::2/127",
+            "::ffff:224.0.0.0/100",
+        ] {
+            let net = parse_cidr(cidr).unwrap();
+            assert!(enforce_cidr_policy("t", &net, true).is_err(), "{cidr}");
+            assert!(enforce_cidr_policy("t", &net, false).is_ok(), "{cidr}");
+        }
+        for cidr in ["8.8.8.0/24", "2606:4700::/32"] {
+            let net = parse_cidr(cidr).unwrap();
+            assert!(enforce_cidr_policy("t", &net, true).is_ok(), "{cidr}");
+        }
     }
 
     #[test]
@@ -1174,7 +1222,6 @@ mod tests {
             "2001:db9::/32",
             "2001:db7::/32",
             "::ffff:93.184.216.0/120",
-            "::2/127",
         ] {
             assert!(enforce_cidr_policy("t", &net(v), true).is_ok(), "{v}");
             assert!(enforce_cidr_policy("t", &net(v), false).is_ok(), "{v}");
@@ -1241,11 +1288,22 @@ mod tests {
                 "argument 't' target resolves to an internal name — always blocked"
             );
         }
-        // An embedded literal is treated as that address: a public one needs
-        // no lookup, an internal one is refused under the policy, link-local
-        // is refused regardless.
-        assert!(enforce_hostname_policy("t", "93-184-216-34.example.com", true).is_ok());
-        assert!(enforce_hostname_policy("t", "93.184.216.34.nip.io", true).is_ok());
+        // An embedded literal must pass the range policy as that address: an
+        // internal one is refused under the policy, link-local is refused
+        // regardless. A public one is still resolved under the policy, so
+        // with no resolver installed it fails closed.
+        fn public(_: &str) -> std::io::Result<Vec<IpAddr>> {
+            Ok(vec![ip("93.184.216.34")])
+        }
+        for host in ["93-184-216-34.example.com", "93.184.216.34.nip.io"] {
+            assert!(
+                with_test_resolver(public, || enforce_hostname_policy("t", host, true)).is_ok()
+            );
+            let err = enforce_hostname_policy("t", host, true)
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("could not resolve host"), "{err}");
+        }
         let err = enforce_hostname_policy("t", "127.0.0.1.nip.io", true)
             .unwrap_err()
             .to_string();
@@ -1268,5 +1326,23 @@ mod tests {
             err,
             "argument 't' could not resolve host 'no-such-host.invalid' to verify it is public (block_internal)"
         );
+    }
+
+    #[test]
+    fn embedded_public_literal_does_not_skip_resolution() {
+        // The name spells a public address but its real record is internal.
+        fn internal(_: &str) -> std::io::Result<Vec<IpAddr>> {
+            Ok(vec![ip("10.0.0.1")])
+        }
+        for host in ["8-8-8-8.evil.example", "8.8.8.8.evil.example"] {
+            let err = with_test_resolver(internal, || enforce_hostname_policy("t", host, true))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("blocked by block_internal policy"), "{err}");
+            // Without the policy nothing is resolved and the name is accepted.
+            assert!(
+                with_test_resolver(internal, || enforce_hostname_policy("t", host, false)).is_ok()
+            );
+        }
     }
 }

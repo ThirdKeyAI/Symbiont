@@ -260,9 +260,11 @@ pub async fn auth_middleware(request: Request, next: Next) -> Result<Response, S
         return Err(StatusCode::UNAUTHORIZED);
     }
 
-    let expected_token = env::var("SYMBIONT_API_TOKEN").map_err(|_| {
+    // An empty SYMBIONT_API_TOKEN counts as unset: comparing against it would
+    // authenticate an empty bearer token.
+    let expected_token = legacy_api_token().ok_or_else(|| {
         tracing::error!(
-            "No API key store configured and SYMBIONT_API_TOKEN not set — \
+            "No API key store configured and SYMBIONT_API_TOKEN not set (or empty) — \
              all requests will be rejected. Configure an API key store or set \
              SYMBIONT_API_TOKEN for development."
         );
@@ -290,8 +292,9 @@ pub async fn auth_middleware(request: Request, next: Next) -> Result<Response, S
 
 /// Maximum number of per-IP rate limiter entries to prevent unbounded memory growth.
 /// When exceeded, stale entries (oldest `last_seen`) are evicted; if eviction
-/// cannot free space, new IPs are allowed through without rate limiting
-/// (fail-open is preferable to OOM).
+/// cannot free space, requests from new IPs are rejected with `429` until
+/// space frees up (fail-closed: an attacker must not be able to switch rate
+/// limiting off by filling the table).
 #[cfg(feature = "http-api")]
 const MAX_RATE_LIMIT_ENTRIES: usize = 100_000;
 
@@ -310,12 +313,22 @@ static RATE_LIMITERS: OnceLock<DashMap<IpAddr, IpRateLimiterEntry>> = OnceLock::
 ///
 /// If the map exceeds `MAX_RATE_LIMIT_ENTRIES`, stale entries older than 10
 /// minutes are evicted. If the map is still over capacity after eviction,
-/// new IPs are allowed through without rate limiting (fail-open).
+/// `None` is returned and the caller must reject the request.
 #[cfg(feature = "http-api")]
 fn get_rate_limiter_for_ip(
     ip: IpAddr,
 ) -> Option<Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>>> {
     let limiters = RATE_LIMITERS.get_or_init(DashMap::new);
+    rate_limiter_in(limiters, ip, MAX_RATE_LIMIT_ENTRIES)
+}
+
+/// Capacity-bounded lookup/insert on a rate limiter table.
+#[cfg(feature = "http-api")]
+fn rate_limiter_in(
+    limiters: &DashMap<IpAddr, IpRateLimiterEntry>,
+    ip: IpAddr,
+    max_entries: usize,
+) -> Option<Arc<RateLimiter<NotKeyed, InMemoryState, DefaultClock>>> {
     let now = std::time::Instant::now();
 
     // If the entry already exists, update last_seen and return it
@@ -325,17 +338,18 @@ fn get_rate_limiter_for_ip(
     }
 
     // Need to insert a new entry — check capacity first
-    if limiters.len() >= MAX_RATE_LIMIT_ENTRIES {
+    if limiters.len() >= max_entries {
         // Evict entries not seen in the last 10 minutes
-        let eviction_threshold = now - std::time::Duration::from_secs(600);
-        limiters.retain(|_, entry| entry.last_seen > eviction_threshold);
+        if let Some(eviction_threshold) = now.checked_sub(std::time::Duration::from_secs(600)) {
+            limiters.retain(|_, entry| entry.last_seen > eviction_threshold);
+        }
 
-        if limiters.len() >= MAX_RATE_LIMIT_ENTRIES {
-            // Still over capacity after eviction — fail-open for this request
+        if limiters.len() >= max_entries {
+            // Still over capacity after eviction — the caller rejects.
             tracing::warn!(
                 ip = %ip,
                 entries = limiters.len(),
-                "Rate limiter map at capacity after eviction — skipping rate limit for new IP"
+                "Rate limiter map at capacity after eviction — rejecting new IP"
             );
             return None;
         }
@@ -352,6 +366,27 @@ fn get_rate_limiter_for_ip(
         },
     );
     Some(limiter)
+}
+
+/// Pick the client address out of an `X-Forwarded-For` value.
+///
+/// Each proxy appends the address it received the request from, so only the
+/// rightmost entries are trustworthy; everything to the left of the first
+/// untrusted hop is caller-controlled. Walk from the right, skip addresses
+/// that belong to trusted proxies, and return the first one that does not.
+/// If every entry is a trusted proxy the leftmost one is returned. An entry
+/// that is not an IP address ends the walk with `None`.
+#[cfg(feature = "http-api")]
+fn client_ip_from_forwarded(forwarded: &str, trusted: &TrustedProxies) -> Option<IpAddr> {
+    let mut leftmost_trusted = None;
+    for entry in forwarded.rsplit(',') {
+        let ip = entry.trim().parse::<IpAddr>().ok()?;
+        if !trusted.is_trusted(&ip) {
+            return Some(ip);
+        }
+        leftmost_trusted = Some(ip);
+    }
+    leftmost_trusted
 }
 
 /// Extract the client IP address from a request.
@@ -380,15 +415,21 @@ fn extract_client_ip(request: &Request) -> Option<IpAddr> {
 
     if from_trusted_proxy {
         // Connection is from a trusted proxy — respect forwarded headers.
-        // Take the leftmost X-Forwarded-For entry (the original client IP).
-        // Proxies append to the right, so the first entry is the client.
-        if let Some(forwarded_for) = request.headers().get("x-forwarded-for") {
-            if let Ok(forwarded_str) = forwarded_for.to_str() {
-                if let Some(first_ip) = forwarded_str.split(',').next() {
-                    if let Ok(ip) = first_ip.trim().parse::<IpAddr>() {
-                        return Some(ip);
-                    }
-                }
+        // The leftmost X-Forwarded-For entries are supplied by the caller, so
+        // walk from the right and skip trusted proxy hops. Repeated header
+        // lines are joined in order, as a single list.
+        let forwarded: Vec<&str> = request
+            .headers()
+            .get_all("x-forwarded-for")
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .collect();
+        if !forwarded.is_empty() {
+            if let Some(ip) = TRUSTED_PROXIES
+                .get()
+                .and_then(|trusted| client_ip_from_forwarded(&forwarded.join(","), trusted))
+            {
+                return Some(ip);
             }
         }
 
@@ -438,22 +479,13 @@ pub async fn rate_limit_middleware(request: Request, next: Next) -> Result<Respo
         Some(rl) => rl,
         None => {
             // The per-IP rate-limit table is at capacity even after evicting
-            // stale entries. Default policy is fail-open (serve the request)
-            // so a floods of unique IPs don't knock legitimate traffic
-            // offline. Operators under active DDoS can flip
-            // `SYMBIONT_RATE_LIMIT_REJECT_OVERFLOW=1` to reject these with
-            // 429 instead and rely on upstream infrastructure for shedding.
-            let reject = std::env::var("SYMBIONT_RATE_LIMIT_REJECT_OVERFLOW")
-                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                .unwrap_or(false);
-            if reject {
-                tracing::warn!(
-                    ip = %client_ip,
-                    "rate-limit table at capacity; rejecting request (SYMBIONT_RATE_LIMIT_REJECT_OVERFLOW=1)"
-                );
-                return Err(StatusCode::TOO_MANY_REQUESTS);
-            }
-            return Ok(next.run(request).await);
+            // stale entries. Fail closed: serving the request unmetered would
+            // let a flood of unique addresses disable rate limiting.
+            tracing::warn!(
+                ip = %client_ip,
+                "rate-limit table at capacity; rejecting request"
+            );
+            return Err(StatusCode::TOO_MANY_REQUESTS);
         }
     };
 
@@ -583,10 +615,80 @@ pub(super) fn refuse_legacy_api_token() -> bool {
         .unwrap_or(false)
 }
 
+/// The legacy `SYMBIONT_API_TOKEN`, if set to a non-empty value.
+///
+/// An empty or whitespace-only value is treated as unset so it can never be
+/// matched by an empty bearer token.
+#[cfg(feature = "http-api")]
+pub(super) fn legacy_api_token() -> Option<String> {
+    non_empty_token(env::var("SYMBIONT_API_TOKEN").ok())
+}
+
+#[cfg(feature = "http-api")]
+fn non_empty_token(raw: Option<String>) -> Option<String> {
+    raw.filter(|token| !token.trim().is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn empty_legacy_token_counts_as_unset() {
+        assert_eq!(non_empty_token(None), None);
+        assert_eq!(non_empty_token(Some(String::new())), None);
+        assert_eq!(non_empty_token(Some("   ".to_string())), None);
+        assert_eq!(
+            non_empty_token(Some("synthetic".to_string())).as_deref(),
+            Some("synthetic")
+        );
+    }
+
+    #[test]
+    fn forwarded_for_is_walked_from_the_right_past_trusted_proxies() {
+        let trusted = TrustedProxies {
+            cidrs: vec![TrustedProxyCidr::parse("10.0.0.0/8").unwrap()],
+        };
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+
+        // The spoofed leftmost entry is ignored; the address the outermost
+        // trusted proxy saw wins.
+        assert_eq!(
+            client_ip_from_forwarded("1.2.3.4, 203.0.113.7, 10.0.0.2", &trusted),
+            Some(ip("203.0.113.7"))
+        );
+        assert_eq!(
+            client_ip_from_forwarded("203.0.113.7", &trusted),
+            Some(ip("203.0.113.7"))
+        );
+        // Only trusted hops: fall back to the leftmost of them.
+        assert_eq!(
+            client_ip_from_forwarded("10.0.0.9, 10.0.0.2", &trusted),
+            Some(ip("10.0.0.9"))
+        );
+        // Garbage reached before any untrusted address yields nothing.
+        assert_eq!(
+            client_ip_from_forwarded("unknown, 10.0.0.2", &trusted),
+            None
+        );
+        assert_eq!(client_ip_from_forwarded("", &trusted), None);
+    }
+
+    #[test]
+    fn full_rate_limit_table_rejects_new_addresses() {
+        let table = DashMap::new();
+        let ip = |last: u8| IpAddr::V4(Ipv4Addr::new(192, 0, 2, last));
+
+        assert!(rate_limiter_in(&table, ip(1), 2).is_some());
+        assert!(rate_limiter_in(&table, ip(2), 2).is_some());
+        // At capacity with only fresh entries: a new address gets no limiter,
+        // which the middleware turns into 429.
+        assert!(rate_limiter_in(&table, ip(3), 2).is_none());
+        assert_eq!(table.len(), 2);
+        // Known addresses keep their limiter.
+        assert!(rate_limiter_in(&table, ip(1), 2).is_some());
+    }
 
     #[test]
     fn cidr_parse_ipv4_exact() {

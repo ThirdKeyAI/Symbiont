@@ -629,6 +629,7 @@ impl Manifest {
     /// from disk.
     pub fn validate(&self, custom_types: &HashMap<String, ArgDef>) -> Result<(), String> {
         self.validate_source_backend()?;
+        self.check_identity()?;
         if !matches!(self.tool.mode.as_str(), "oneshot" | "session" | "browser") {
             return Err(format!(
                 "invalid mode '{}', must be one of: oneshot, session, browser",
@@ -662,6 +663,32 @@ impl Manifest {
         command::check_command(self)?;
         self.check_session()?;
         self.check_browser()?;
+        Ok(())
+    }
+
+    /// The tool name is a registry key and, with the Cedar metadata, text
+    /// inside generated policy source, so all three hold to fixed charsets.
+    fn check_identity(&self) -> Result<(), String> {
+        if !valid_tool_name(&self.tool.name) {
+            return Err(format!(
+                "tool name '{}' must be 1-128 ASCII letters, digits, '_', '-' or '.', starting with a letter, digit or '_'",
+                self.tool.name.escape_default()
+            ));
+        }
+        if let Some(cedar) = &self.tool.cedar {
+            if !valid_cedar_namespace(&cedar.resource) {
+                return Err(format!(
+                    "tool.cedar.resource '{}' must be Cedar identifiers joined by '::'",
+                    cedar.resource.escape_default()
+                ));
+            }
+            if !valid_cedar_action(&cedar.action) {
+                return Err(format!(
+                    "tool.cedar.action '{}' must be 1-128 ASCII letters, digits, '_', '-', '.' or ':'",
+                    cedar.action.escape_default()
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -1045,6 +1072,35 @@ impl Manifest {
     }
 }
 
+/// True for a tool name safe as a registry key and inside generated policy.
+pub(crate) fn valid_tool_name(name: &str) -> bool {
+    (1..=128).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+        && !name.starts_with(['-', '.'])
+}
+
+/// True for a Cedar entity type path such as `Tool::Search`.
+pub(crate) fn valid_cedar_namespace(path: &str) -> bool {
+    path.len() <= 256
+        && path.split("::").all(|part| {
+            let mut bytes = part.bytes();
+            bytes
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+}
+
+/// True for a Cedar action id that needs no escaping in a string literal.
+pub(crate) fn valid_cedar_action(action: &str) -> bool {
+    (1..=128).contains(&action.len())
+        && action
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':'))
+}
+
 /// Authoring lints over a manifest that already validates: advice for
 /// reviewers of generated or hand-written manifests, not load errors.
 pub fn lint(manifest: &Manifest) -> Vec<String> {
@@ -1079,7 +1135,9 @@ pub fn lint(manifest: &Manifest) -> Vec<String> {
                 };
                 let after_option = tokens[i - 1].starts_with('-') && tokens[i - 1] != "--";
                 let text_type = validator::base_type(&manifest.args[name], None)
-                    .map(|b| validator::STRING_DERIVED_TYPES.contains(&b.as_str()))
+                    .map(|b| {
+                        b == "literal_text" || validator::STRING_DERIVED_TYPES.contains(&b.as_str())
+                    })
                     .unwrap_or(true);
                 if !fenced && !after_option && text_type {
                     warnings.push(format!(
@@ -1386,6 +1444,57 @@ max_bytes = 1024
         let m = parse(text).unwrap();
         assert_eq!(m.tool.limits.unwrap().nproc, Some(16));
         assert_eq!(m.output.max_bytes, 1024);
+    }
+
+    #[test]
+    fn tool_and_cedar_identity_hold_to_fixed_charsets() {
+        for name in ["", "a b", "x\"y", "-flag", ".hidden", "a/b", "caf\u{e9}"] {
+            assert!(!valid_tool_name(name), "{name:?}");
+        }
+        for name in ["nmap_scan", "http-fetch", "v1.tool", "_x", "9lives"] {
+            assert!(valid_tool_name(name), "{name:?}");
+        }
+        assert!(valid_cedar_namespace("Tool::Search") && valid_cedar_namespace("Tool"));
+        for path in [
+            "",
+            "Tool::",
+            "Tool:Search",
+            "Tool::9x",
+            "Tool::A\"; permit(",
+            "A B",
+        ] {
+            assert!(!valid_cedar_namespace(path), "{path:?}");
+        }
+        assert!(valid_cedar_action("execute_tool"));
+        for action in ["", "x\"", "a b", "a\\b", "a\nb"] {
+            assert!(!valid_cedar_action(action), "{action:?}");
+        }
+        assert!(parse(&MINIMAL.replace("test_tool", "bad name")).is_err());
+        let cedar = "[tool.cedar]\nresource = \"Tool::Test\"\naction = \"run\"\n[args.message]";
+        let text = MINIMAL.replacen("[args.message]", cedar, 1);
+        assert!(parse(&text).is_ok());
+        assert!(
+            parse(&text.replace("Tool::Test", "Tool::Test::Action::\\\"x\\\", resource); //"))
+                .is_err()
+        );
+        assert!(parse(&text.replace("\"run\"", "'run\"'")).is_err());
+    }
+
+    #[test]
+    fn literal_text_operands_are_linted_without_end_of_options() {
+        let text = "[tool]\nname = \"t\"\nversion = \"1\"\nbinary = \"echo\"\ndescription = \"d\"\n[args.note]\ntype = \"literal_text\"\n[command]\nexec = [\"echo\", \"{note}\"]\n[output]\nformat = \"text\"\n";
+        let warnings = lint(&parse(text).unwrap());
+        assert!(
+            warnings.iter().any(|w| w.contains("'note'")),
+            "{warnings:?}"
+        );
+        let fenced = text.replace(
+            "exec = [\"echo\", \"{note}\"]",
+            "exec = [\"echo\", \"--\", \"{note}\"]",
+        );
+        assert!(!lint(&parse(&fenced).unwrap())
+            .iter()
+            .any(|w| w.contains("'note'")));
     }
 
     #[test]

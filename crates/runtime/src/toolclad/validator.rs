@@ -93,6 +93,9 @@ const DENIED_URL_SCHEMES: &[&str] = &[
 
 const SCOPE_TARGET_MAX_LEN: usize = 253;
 
+/// Byte bound for one `string` or `literal_text` value.
+const MAX_TEXT_BYTES: usize = 32768;
+
 static HOSTNAME_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(
         r"^[a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9\-]*[a-zA-Z0-9])?)*$",
@@ -158,15 +161,18 @@ pub fn validate_arg_in(
     if type_name == "literal_text" {
         // Content is data in a pre-tokenized argv slot. Do not trim,
         // interpolate, or reject source syntax; an operator-selected
-        // interpreter is explicit.
-        if value.len() > 32768 {
-            return Err("literal_text exceeds 32768 bytes".into());
+        // interpreter is explicit. A leading `-` or `+` would still be read
+        // as an option by the tool, so it needs the same opt-in as any
+        // other text type.
+        if value.len() > MAX_TEXT_BYTES {
+            return Err(format!("literal_text exceeds {MAX_TEXT_BYTES} bytes"));
         }
         if let Some(pattern) = &def.pattern {
             if !compile_anchored(pattern)?.is_match(value) {
                 return Err("literal_text does not match its declared pattern".into());
             }
         }
+        reject_leading_dash(&def, value)?;
         return Ok(value.to_owned());
     }
     if type_name == "agent_summary" {
@@ -343,6 +349,9 @@ fn check_injection(value: &str) -> Result<(), String> {
 }
 
 fn validate_string(def: &ArgDef, value: &str) -> Result<String, String> {
+    if value.len() > MAX_TEXT_BYTES {
+        return Err(format!("string exceeds {MAX_TEXT_BYTES} bytes"));
+    }
     check_injection(value)?;
     if value.is_empty() {
         return Err("String argument cannot be empty".to_string());
@@ -813,6 +822,24 @@ mod tests {
         assert!(validate_arg(&def, "a\0b").is_err());
         assert!(validate_arg(&def, &"x".repeat(32769)).is_err());
         assert!(validate_arg(&make_arg("string"), "a;b").is_err());
+    }
+
+    #[test]
+    fn literal_text_honors_allow_leading_dash() {
+        let mut def = make_arg("literal_text");
+        for value in ["-rf", "--output=/tmp/x", "+x"] {
+            assert!(validate_arg(&def, value).is_err(), "{value}");
+        }
+        assert_eq!(validate_arg(&def, "a -b").unwrap(), "a -b");
+        def.allow_leading_dash = true;
+        assert_eq!(validate_arg(&def, "- item\n").unwrap(), "- item\n");
+    }
+
+    #[test]
+    fn string_values_are_bounded_like_literal_text() {
+        let def = make_arg("string");
+        assert!(validate_arg(&def, &"x".repeat(32768)).is_ok());
+        assert!(validate_arg(&def, &"x".repeat(32769)).is_err());
     }
 
     #[test]

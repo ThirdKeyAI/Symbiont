@@ -4,7 +4,7 @@
 use super::{
     loop_types::{JournalEntry, JournalError, JournalWriter, LoopEvent},
     prepared::digest_json,
-    protected_journal::{private_directory, ProtectedJournal},
+    protected_journal::{load_key, private_directory, ProtectedJournal},
     recovery::inspect_run,
     run_audit::RunAuditReference,
 };
@@ -496,11 +496,30 @@ fn read_claim(
     }
 }
 
-fn requires_reconciliation(audit: &RunAuditReference) -> Result<bool, String> {
+/// Return the audit key named by a claim only when it is the governed
+/// store's own signing key. The claim file is not authenticated, so a key it
+/// names proves nothing about a journal unless it is the key this
+/// installation signs with.
+fn governed_audit_key(audit: &RunAuditReference) -> Result<[u8; 32], String> {
     let key: [u8; 32] = hex::decode(&audit.public_key)
         .map_err(|e| e.to_string())?
         .try_into()
         .map_err(|_| "invalid invocation audit key")?;
+    let parent = audit.path.parent().ok_or("invalid invocation audit path")?;
+    // `load_key` creates a key when none exists; a fresh key can never match.
+    std::fs::symlink_metadata(parent.join("audit-signing.key"))
+        .map_err(|_| "audit signing key is unavailable; invocation evidence is unverifiable")?;
+    if load_key(parent)?.verifying_key().to_bytes() != key {
+        return Err(
+            "invocation audit key differs from the governed signing key; evidence is unverifiable"
+                .into(),
+        );
+    }
+    Ok(key)
+}
+
+fn requires_reconciliation(audit: &RunAuditReference) -> Result<bool, String> {
+    let key = governed_audit_key(audit)?;
     inspect_run(&audit.path, &key, audit.run_id)
         .map(|report| report.requires_reconciliation)
         .map_err(|e| e.to_string())
@@ -975,6 +994,31 @@ mod tests {
                 .unwrap(),
             OpenInvocation::Fresh(_)
         ));
+    }
+
+    #[tokio::test]
+    async fn claim_audit_key_must_be_the_governed_signing_key() {
+        let root = tempfile::tempdir().unwrap();
+        let OpenInvocation::Fresh(run) = open_invocation(
+            root.path(),
+            "fixture",
+            Uuid::new_v4(),
+            &serde_json::json!({"task": "effect"}),
+            AgentId::new(),
+        )
+        .await
+        .unwrap() else {
+            panic!()
+        };
+        let mut audit = run.audit.clone();
+        assert!(governed_audit_key(&audit).is_ok());
+
+        // A claim naming any other key is unverifiable, however well formed.
+        audit.public_key = hex::encode([7u8; 32]);
+        assert!(governed_audit_key(&audit)
+            .unwrap_err()
+            .contains("differs from the governed signing key"));
+        assert!(requires_reconciliation(&audit).is_err());
     }
 
     #[tokio::test]

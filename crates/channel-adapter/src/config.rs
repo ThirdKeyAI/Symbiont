@@ -33,9 +33,10 @@ pub struct SlackConfig {
     pub app_token: Option<String>,
     /// Required nonempty signing secret for authenticating all inbound callbacks.
     pub signing_secret: Option<String>,
-    /// Workspace ID (auto-detected on connect if not provided).
+    /// Workspace (team) ID. When set, callbacks from other workspaces are ignored.
     pub workspace_id: Option<String>,
-    /// Channels the bot should listen in. Empty = all channels the bot is in.
+    /// Channel IDs the bot should listen in. Empty = all channels the bot is
+    /// in; otherwise callbacks from other channels are ignored.
     pub channels: Vec<String>,
     /// Port for the webhook receiver server.
     #[serde(default = "default_webhook_port")]
@@ -77,7 +78,8 @@ fn default_bind_address() -> String {
 #[cfg(feature = "teams")]
 #[derive(Clone, Serialize, Deserialize)]
 pub struct TeamsConfig {
-    /// Azure AD tenant ID.
+    /// Azure AD tenant ID. Activities from any other tenant are rejected,
+    /// unless this names a multi-tenant authority (e.g. `botframework.com`).
     pub tenant_id: String,
     /// Azure AD application (client) ID.
     pub client_id: String,
@@ -148,11 +150,13 @@ pub struct MattermostConfig {
     pub server_url: String,
     /// Bot token for authentication.
     pub bot_token: String,
-    /// Webhook secret for HMAC-SHA256 signature verification.
+    /// Required nonempty outgoing-webhook token; every inbound webhook must
+    /// present it. The adapter refuses to start without one.
     pub webhook_secret: Option<String>,
-    /// Team ID the bot operates in.
+    /// Team ID the bot operates in. When set, webhooks from other teams are rejected.
     pub team_id: Option<String>,
-    /// Channels the bot should listen in.
+    /// Channels (IDs or names) the bot should listen in. Empty = all channels;
+    /// otherwise webhooks from other channels are rejected.
     pub channels: Vec<String>,
     /// Port for the inbound webhook receiver.
     #[serde(default = "default_mattermost_webhook_port")]

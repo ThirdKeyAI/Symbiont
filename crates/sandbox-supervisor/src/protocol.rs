@@ -9,6 +9,8 @@ pub const VERSION: u32 = 7;
 pub const IMPLEMENTATION: &str = env!("SYMBI_SUPERVISOR_IMPLEMENTATION");
 pub const MAX_FRAME: usize = 1024 * 1024;
 pub const MAX_ENVIRONMENT: usize = 64 * 1024;
+/// Total bytes of one creation argv, terminators included.
+pub const MAX_ARGUMENTS: usize = 128 * 1024;
 pub const SOCKET: &str = "supervisor.sock";
 pub const LABEL: &str = "ai.symbiont.lease";
 
@@ -220,6 +222,12 @@ impl Create {
         {
             anyhow::bail!("invalid stopped-container creation argv");
         }
+        let size = self.arguments.iter().fold(0usize, |size, a| {
+            size.saturating_add(a.len()).saturating_add(1)
+        });
+        if size > MAX_ARGUMENTS {
+            anyhow::bail!("container creation argv exceeds 128 KiB");
+        }
         validate_environment(&self.environment)?;
         validate_daemon_environment(&self.docker_environment)?;
         Ok(())
@@ -386,6 +394,11 @@ mod tests {
         assert!(changed.validate().is_err());
         let mut changed = valid.clone();
         changed.arguments[0] = "run".into();
+        assert!(changed.validate().is_err());
+        let mut changed = valid.clone();
+        changed.arguments.push("x".repeat(MAX_ARGUMENTS / 2));
+        assert!(changed.validate().is_ok());
+        changed.arguments.push("x".repeat(MAX_ARGUMENTS / 2));
         assert!(changed.validate().is_err());
         let mut changed = valid;
         changed.startup_ms = changed.lifetime_ms + 1;

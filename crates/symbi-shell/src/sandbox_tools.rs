@@ -290,7 +290,7 @@ pub fn normalize_path(value: &str, allow_directory: bool) -> Result<String, Stri
     }
     if parts
         .iter()
-        .any(|part| matches!(*part, ".git" | ".symbiont"))
+        .any(|part| matches!(*part, ".git" | ".symbiont" | ".symbi"))
     {
         return Err("workspace control directories are unavailable".into());
     }
@@ -304,11 +304,11 @@ fn manifests(allow_shell: bool) -> Vec<(String, Manifest)> {
         ("read_file", "Read a bounded snapshot of one authorized workspace text file (up to 32768 bytes)", false,
             serde_json::json!({"path": argument(1, true)}), "false".to_owned()),
         ("search", "Search authorized workspace snapshots with explicit byte, file and depth limits", false,
-            serde_json::json!({"path": {"position":1,"required":false,"type":"literal_text","default":"."}, "query": argument(2, true)}), "false".to_owned()),
+            serde_json::json!({"path": {"position":1,"required":false,"type":"literal_text","default":"."}, "query": content(2)}), "false".to_owned()),
         ("edit_file", "Write one authorized workspace file; checks its prior snapshot and requires exact approval", true,
-            serde_json::json!({"path": argument(1, true), "content": argument(2, true)}), "false".to_owned()),
+            serde_json::json!({"path": argument(1, true), "content": content(2)}), "false".to_owned()),
         ("save_artifact", "Save one validated artifact with exact file approval, creating missing parent directories", true,
-            serde_json::json!({"filename": argument(1, true), "content": argument(2, true), "artifact_type": {"position":3,"type":"enum","required":true,"allowed":["dsl","cedar","toolclad"]}}), "false".to_owned()),
+            serde_json::json!({"filename": argument(1, true), "content": content(2), "artifact_type": {"position":3,"type":"enum","required":true,"allowed":["dsl","cedar","toolclad"]}}), "false".to_owned()),
     ];
     if allow_shell {
         definitions.push((
@@ -330,4 +330,11 @@ fn manifests(allow_shell: bool) -> Vec<(String, Manifest)> {
 
 fn argument(position: u32, required: bool) -> serde_json::Value {
     serde_json::json!({"position":position,"required":required,"type":"literal_text"})
+}
+
+/// File bodies and search text are broker data, never argv, and often begin
+/// with `-` (lists, diffs), so they opt in to a leading dash. Paths and the
+/// shell command keep the default refusal.
+fn content(position: u32) -> serde_json::Value {
+    serde_json::json!({"position":position,"required":true,"type":"literal_text","allow_leading_dash":true})
 }

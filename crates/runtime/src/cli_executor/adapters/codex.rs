@@ -77,7 +77,9 @@ impl AiCliAdapter for CodexAdapter {
         // Append extra args
         args.extend(self.extra_args.iter().cloned());
 
-        // The prompt is the final positional argument
+        // The prompt is the final positional argument; `--` keeps a prompt
+        // that starts with `-` from being parsed as an option.
+        args.push("--".to_string());
         args.push(request.prompt.clone());
 
         args
@@ -186,6 +188,19 @@ mod tests {
         assert_eq!(args[1], "--full-auto");
         assert_eq!(args[2], "--json");
         assert_eq!(*args.last().unwrap(), "Fix the bug in main.rs");
+    }
+
+    #[test]
+    fn test_build_args_prompt_follows_option_terminator() {
+        let adapter = CodexAdapter::default();
+        let mut request = sample_request();
+        request.prompt = "--dangerously-bypass-approvals-and-sandbox".to_string();
+        let args = adapter.build_args(&request);
+
+        let len = args.len();
+        assert_eq!(args[len - 2], "--");
+        assert_eq!(args[len - 1], request.prompt);
+        assert_eq!(args.iter().filter(|a| *a == "--").count(), 1);
     }
 
     #[test]

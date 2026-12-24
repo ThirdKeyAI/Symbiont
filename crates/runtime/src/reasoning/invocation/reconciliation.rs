@@ -156,10 +156,7 @@ pub(super) fn capture(
     {
         return Err("invalid invocation evidence identity or record order".into());
     }
-    let key: [u8; 32] = hex::decode(&reference.public_key)
-        .map_err(|e| e.to_string())?
-        .try_into()
-        .map_err(|_| "invalid invocation audit key")?;
+    let key = super::governed_audit_key(reference)?;
     // Inspect empty journals separately: there is no signed prefix to classify.
     let journal = OpenOptions::new()
         .read(true)

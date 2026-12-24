@@ -527,11 +527,23 @@ mod platform {
     async fn build_policy_gate(
         matches: &ArgMatches,
     ) -> Result<Arc<dyn ReasoningPolicyGate>, String> {
+        // The opt-in is refused outright when SYMBIONT_ENV=production; the
+        // error propagates to the caller, which reports it and exits.
+        let insecure_allow_all = symbi_runtime::reasoning::governed::insecure_allow_all_from_env()?;
+        if insecure_allow_all {
+            eprintln!("\n");
+            eprintln!("================================================================");
+            eprintln!("WARNING: SYMBI_INSECURE_ALLOW_ALL=1 is set");
+            eprintln!("Policy gate is in PERMISSIVE mode for this managed CLI run.");
+            eprintln!("Every proposed tool call and delegation will be allowed.");
+            eprintln!("This is only safe for local development. Do NOT use in production.");
+            eprintln!("================================================================\n");
+        }
         Ok(
             symbi_runtime::reasoning::governed_gate(symbi_runtime::reasoning::GateOptions {
                 policies_dir: PathBuf::from("policies"),
                 surface: Some(MANAGED_CLI_SURFACE.into()),
-                insecure_allow_all: std::env::var("SYMBI_INSECURE_ALLOW_ALL").as_deref() == Ok("1"),
+                insecure_allow_all,
                 escalation: crate::commands::approval::from_matches(matches).await?,
             })
             .await,

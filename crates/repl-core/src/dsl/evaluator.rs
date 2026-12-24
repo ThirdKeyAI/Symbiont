@@ -35,7 +35,15 @@ pub struct ExecutionContext {
     pub depth: usize,
     /// Maximum execution depth
     pub max_depth: usize,
+    /// Nesting depth of the expression currently being evaluated
+    pub expression_depth: usize,
 }
+
+/// Upper bound on expression nesting during evaluation (stack protection).
+const MAX_EXPRESSION_DEPTH: usize = 32;
+
+/// Upper bound on iterations of a single `while` loop.
+const MAX_WHILE_ITERATIONS: u64 = 1_000_000;
 
 impl Default for ExecutionContext {
     fn default() -> Self {
@@ -45,6 +53,7 @@ impl Default for ExecutionContext {
             agent_id: None,
             depth: 0,
             max_depth: 100,
+            expression_depth: 0,
         }
     }
 }
@@ -569,7 +578,7 @@ impl DslEvaluator {
         // Check capabilities
         if let Some(security) = &agent_def.security {
             for capability in &security.capabilities {
-                if !self.check_capability(capability).await? {
+                if !self.check_capability(capability, None).await? {
                     return Err(ReplError::Security(format!(
                         "Missing capability: {}",
                         capability
@@ -600,28 +609,39 @@ impl DslEvaluator {
             }
 
             context.depth += 1;
+            // Expression nesting is bounded per block; the block depth limit
+            // above bounds how many blocks can be stacked.
+            let outer_expression_depth = std::mem::take(&mut context.expression_depth);
+            let result = self.execute_block_statements(block, context).await;
+            context.expression_depth = outer_expression_depth;
+            context.depth -= 1;
+            result
+        })
+    }
 
+    fn execute_block_statements<'a>(
+        &'a self,
+        block: &'a Block,
+        context: &'a mut ExecutionContext,
+    ) -> BoxFuture<'a, Result<ExecutionResult>> {
+        Box::pin(async move {
             let mut last_result = ExecutionResult::Value(DslValue::Null);
 
             for statement in &block.statements {
                 match self.execute_statement(statement, context).await? {
                     ExecutionResult::Return(value) => {
-                        context.depth -= 1;
                         return Ok(ExecutionResult::Return(value));
                     }
                     ExecutionResult::Break | ExecutionResult::Continue => {
-                        context.depth -= 1;
                         return Ok(last_result);
                     }
                     ExecutionResult::Error(msg) => {
-                        context.depth -= 1;
                         return Err(ReplError::Execution(msg));
                     }
                     result => last_result = result,
                 }
             }
 
-            context.depth -= 1;
             Ok(last_result)
         })
     }
@@ -677,7 +697,7 @@ impl DslEvaluator {
             Statement::Require(req_stmt) => {
                 match &req_stmt.requirement {
                     RequirementType::Capability(cap_name) => {
-                        if !self.check_capability(cap_name).await? {
+                        if !self.check_capability(cap_name, context.agent_id).await? {
                             return Err(ReplError::Security(format!(
                                 "Missing capability: {}",
                                 cap_name
@@ -686,7 +706,7 @@ impl DslEvaluator {
                     }
                     RequirementType::Capabilities(cap_names) => {
                         for cap_name in cap_names {
-                            if !self.check_capability(cap_name).await? {
+                            if !self.check_capability(cap_name, context.agent_id).await? {
                                 return Err(ReplError::Security(format!(
                                     "Missing capability: {}",
                                     cap_name
@@ -747,7 +767,15 @@ impl DslEvaluator {
                 }
             }
             Statement::While(while_stmt) => {
+                let mut iterations: u64 = 0;
                 loop {
+                    iterations += 1;
+                    if iterations > MAX_WHILE_ITERATIONS {
+                        return Err(ReplError::Execution(format!(
+                            "While loop exceeded the limit of {} iterations",
+                            MAX_WHILE_ITERATIONS
+                        )));
+                    }
                     let condition = self
                         .evaluate_expression_impl(&while_stmt.condition, context)
                         .await?;
@@ -777,9 +805,12 @@ impl DslEvaluator {
                 }
             }
             Statement::Check(check_stmt) => {
-                // Check policy validation (simplified implementation)
-                tracing::info!("Policy check for: {}", check_stmt.policy_name);
-                Ok(ExecutionResult::Value(DslValue::Boolean(true)))
+                // Fail closed: nothing evaluates the named policy, so the
+                // check must not report success.
+                Err(ReplError::Execution(format!(
+                    "Policy check '{}' cannot be evaluated: policy checks are not implemented",
+                    check_stmt.policy_name
+                )))
             }
         }
     }
@@ -795,6 +826,25 @@ impl DslEvaluator {
 
     /// Internal implementation for expression evaluation
     fn evaluate_expression_impl<'a>(
+        &'a self,
+        expression: &'a Expression,
+        context: &'a mut ExecutionContext,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DslValue>> + Send + 'a>> {
+        Box::pin(async move {
+            if context.expression_depth >= MAX_EXPRESSION_DEPTH {
+                return Err(ReplError::Execution(format!(
+                    "Expression nesting exceeds the limit of {} levels",
+                    MAX_EXPRESSION_DEPTH
+                )));
+            }
+            context.expression_depth += 1;
+            let result = self.evaluate_expression_node(expression, context).await;
+            context.expression_depth -= 1;
+            result
+        })
+    }
+
+    fn evaluate_expression_node<'a>(
         &'a self,
         expression: &'a Expression,
         context: &'a mut ExecutionContext,
@@ -1238,7 +1288,11 @@ impl DslEvaluator {
     }
 
     /// Check if a capability is available
-    async fn check_capability(&self, capability_name: &str) -> Result<bool> {
+    async fn check_capability(
+        &self,
+        capability_name: &str,
+        agent_id: Option<Uuid>,
+    ) -> Result<bool> {
         let capability = match capability_name {
             "filesystem" => Capability::FileRead("/".to_string()), // Generic file read capability
             "network" => Capability::NetworkRequest("*".to_string()), // Generic network capability
@@ -1247,11 +1301,14 @@ impl DslEvaluator {
             _ => return Ok(false),
         };
 
-        // For now, use a default agent ID - this should be context-specific in real implementation
-        let agent_id = "default";
+        // Outside an agent scope (module-level registration) there is no
+        // caller identity to check against.
+        let agent_id = agent_id
+            .map(|id| id.to_string())
+            .unwrap_or_else(|| "default".to_string());
         match self
             .runtime_bridge
-            .check_capability(agent_id, &capability)
+            .check_capability(&agent_id, &capability)
             .await
         {
             Ok(PolicyDecision::Allow) => Ok(true),
@@ -1920,6 +1977,67 @@ mod tests {
     fn parse_fixture(source: &str) -> Program {
         let tokens = Lexer::new(source).tokenize().unwrap();
         Parser::new(tokens).parse().unwrap()
+    }
+
+    fn test_span() -> Span {
+        let at = SourceLocation {
+            line: 1,
+            column: 1,
+            offset: 0,
+        };
+        Span {
+            start: at.clone(),
+            end: at,
+        }
+    }
+
+    #[tokio::test]
+    async fn policy_check_statement_fails_closed() {
+        let evaluator = create_test_evaluator().await;
+        let statement = Statement::Check(CheckStatement {
+            policy_name: "hipaa".to_string(),
+            span: test_span(),
+        });
+        let result = evaluator
+            .execute_statement(&statement, &mut ExecutionContext::default())
+            .await;
+        assert!(matches!(
+            result,
+            Err(ReplError::Execution(message)) if message.contains("not implemented")
+        ));
+    }
+
+    #[tokio::test]
+    async fn expression_nesting_and_while_iterations_are_bounded() {
+        let evaluator = create_test_evaluator().await;
+        let mut context = ExecutionContext::default();
+
+        let mut expression = Expression::Literal(Literal::Integer(1));
+        for _ in 0..MAX_EXPRESSION_DEPTH + 1 {
+            expression = Expression::UnaryOp(UnaryOperation {
+                operator: UnaryOperator::Negate,
+                operand: Box::new(expression),
+                span: test_span(),
+            });
+        }
+        assert!(matches!(
+            evaluator.evaluate_expression(&expression, &mut context).await,
+            Err(ReplError::Execution(message)) if message.contains("nesting exceeds")
+        ));
+        assert_eq!(context.expression_depth, 0);
+
+        let endless = Statement::While(WhileStatement {
+            condition: Expression::Literal(Literal::Boolean(true)),
+            body: Block {
+                statements: Vec::new(),
+                span: test_span(),
+            },
+            span: test_span(),
+        });
+        assert!(matches!(
+            evaluator.execute_statement(&endless, &mut context).await,
+            Err(ReplError::Execution(message)) if message.contains("While loop exceeded")
+        ));
     }
 
     #[tokio::test]

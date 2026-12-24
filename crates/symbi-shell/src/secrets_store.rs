@@ -63,16 +63,7 @@ fn get_or_create_key() -> Result<[u8; 32]> {
         base64::Engine::encode(&base64::engine::general_purpose::STANDARD, passphrase_bytes);
 
     std::fs::create_dir_all(symbi_dir())?;
-    std::fs::write(&path, &passphrase)?;
-
-    // Set restrictive permissions (Unix)
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(&path)?.permissions();
-        perms.set_mode(0o600);
-        std::fs::set_permissions(&path, perms)?;
-    }
+    write_private(&path, passphrase.as_bytes())?;
 
     Ok(derive_key(&passphrase))
 }
@@ -126,17 +117,29 @@ fn save_secrets(secrets: &HashMap<String, String>) -> Result<()> {
     output.extend_from_slice(&ciphertext);
 
     std::fs::create_dir_all(symbi_dir())?;
-    std::fs::write(secrets_path(), output)?;
+    write_private(&secrets_path(), &output)
+}
 
-    // Set restrictive permissions
+/// Write a file that is owner-only from the moment it exists. Creating it
+/// with default permissions and tightening them afterwards would leave a
+/// window in which other local users could open it.
+fn write_private(path: &std::path::Path, contents: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    // A file left by an earlier version may carry wider permissions.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mut perms = std::fs::metadata(secrets_path())?.permissions();
-        perms.set_mode(0o600);
-        std::fs::set_permissions(secrets_path(), perms)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-
+    file.write_all(contents)?;
     Ok(())
 }
 
@@ -250,6 +253,25 @@ mod tests {
                 get_secret("SENSITIVE").unwrap(),
                 Some("don't leak this".to_string())
             );
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial]
+    fn secret_files_are_owner_only_from_creation() {
+        use std::os::unix::fs::PermissionsExt;
+        in_temp_dir(|| {
+            set_secret("API_KEY", "secret-value").unwrap();
+            let mode = |path: PathBuf| std::fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(mode(secrets_path()) & 0o777, 0o600);
+            // A file from an earlier version with wider permissions is tightened.
+            std::fs::set_permissions(secrets_path(), std::fs::Permissions::from_mode(0o644))
+                .unwrap();
+            set_secret("OTHER", "value").unwrap();
+            assert_eq!(mode(secrets_path()) & 0o777, 0o600);
+            write_private(&key_path(), b"fixture").unwrap();
+            assert_eq!(mode(key_path()) & 0o777, 0o600);
         });
     }
 

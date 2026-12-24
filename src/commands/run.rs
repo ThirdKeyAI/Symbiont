@@ -210,7 +210,12 @@ pub async fn run(matches: &ArgMatches) {
     // proposed tool call and delegation. Operators who explicitly want the
     // unrestricted dev-mode behaviour can opt in via the
     // `SYMBI_INSECURE_ALLOW_ALL=1` env var (matching `symbi up`).
-    let insecure_allow_all = std::env::var("SYMBI_INSECURE_ALLOW_ALL").as_deref() == Ok("1");
+    // The opt-in is refused outright when SYMBIONT_ENV=production.
+    let insecure_allow_all = symbi_runtime::reasoning::governed::insecure_allow_all_from_env()
+        .unwrap_or_else(|error| {
+            eprintln!("✗ {error}");
+            std::process::exit(1);
+        });
     if insecure_allow_all {
         eprintln!("\n");
         eprintln!("================================================================");

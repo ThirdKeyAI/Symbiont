@@ -16,6 +16,33 @@ use tokio::io::{AsyncRead, ReadBuf};
 
 pub struct RmcpStdioClient;
 
+/// Identity a stdio server's SchemaPin key is pinned under.
+///
+/// The launcher command is not an identity: every server started through
+/// `npx`, `python3` or `docker` would share one pin. The key discovery URL
+/// names the signer when one is configured. A server that only has an
+/// operator-provisioned key is identified by its whole launch line.
+fn pin_identifier(spec: &StdioServerSpec) -> String {
+    let key_url = spec
+        .public_key_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|url| !url.is_empty());
+    match key_url {
+        Some(url) => url.to_owned(),
+        None => {
+            let mut hasher = sha2::Sha256::new();
+            hasher.update(spec.command.as_bytes());
+            for arg in &spec.args {
+                // Separator keeps ["ab", "c"] distinct from ["a", "bc"].
+                hasher.update([0u8]);
+                hasher.update(arg.as_bytes());
+            }
+            format!("stdio:{}", hex::encode(hasher.finalize()))
+        }
+    }
+}
+
 /// A completed MCP call and any files published after confirmed worker cleanup.
 pub struct McpInvocationResult {
     pub content: serde_json::Value,
@@ -357,7 +384,7 @@ pub(crate) async fn verify_tool(
             .unwrap_or_default(),
         schema: serde_json::to_value(&*rmcp_tool.input_schema).map_err(|e| e.to_string())?,
         provider: ToolProvider {
-            identifier: spec.command.clone(),
+            identifier: pin_identifier(spec),
             name: spec.command.clone(),
             public_key_url: spec.public_key_url.clone().unwrap_or_default(),
             version: None,
@@ -563,6 +590,34 @@ for line in sys.stdin:
         .await
         .unwrap_err();
         assert!(error.contains("forbidden in production"), "{error}");
+    }
+
+    #[test]
+    fn pin_identity_is_not_the_launcher_command() {
+        let server = |args: &[&str], key_url: Option<&str>| StdioServerSpec {
+            command: "npx".into(),
+            args: args.iter().map(|arg| arg.to_string()).collect(),
+            env: Default::default(),
+            public_key_url: key_url.map(str::to_string),
+            public_key_pem: None,
+            blob: None,
+        };
+
+        // Two servers behind the same launcher must not share a pin.
+        let first = pin_identifier(&server(&["server-a"], None));
+        let second = pin_identifier(&server(&["server-b"], None));
+        assert_ne!(first, second);
+        assert_ne!(first, "npx");
+        assert_eq!(first, pin_identifier(&server(&["server-a"], None)));
+        assert_ne!(
+            pin_identifier(&server(&["ab", "c"], None)),
+            pin_identifier(&server(&["a", "bc"], None))
+        );
+
+        // A configured key URL is the identity, whatever launches the server.
+        let url = "https://keys.example.com/pubkey.pem";
+        assert_eq!(pin_identifier(&server(&["server-a"], Some(url))), url);
+        assert_eq!(pin_identifier(&server(&["server-b"], Some(url))), url);
     }
 
     #[tokio::test]

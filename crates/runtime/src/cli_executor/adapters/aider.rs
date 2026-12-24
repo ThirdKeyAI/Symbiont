@@ -68,7 +68,11 @@ impl AiCliAdapter for AiderAdapter {
         // Append extra args
         args.extend(self.extra_args.iter().cloned());
 
-        // Target files as trailing positional arguments
+        // Target files as trailing positional arguments; `--` keeps a file
+        // name that starts with `-` from being parsed as an option.
+        if !request.target_files.is_empty() {
+            args.push("--".to_string());
+        }
         for file in &request.target_files {
             args.push(file.display().to_string());
         }
@@ -180,6 +184,21 @@ mod tests {
         let len = args.len();
         assert_eq!(args[len - 2], "src/main.rs");
         assert_eq!(args[len - 1], "src/lib.rs");
+    }
+
+    #[test]
+    fn test_build_args_target_files_follow_option_terminator() {
+        let adapter = AiderAdapter::default();
+        let mut request = sample_request();
+        request.target_files = vec![PathBuf::from("--no-git"), PathBuf::from("src/lib.rs")];
+        let args = adapter.build_args(&request);
+
+        let len = args.len();
+        assert_eq!(args[len - 3], "--");
+        assert_eq!(args[len - 2], "--no-git");
+
+        request.target_files.clear();
+        assert!(!adapter.build_args(&request).contains(&"--".to_string()));
     }
 
     #[test]

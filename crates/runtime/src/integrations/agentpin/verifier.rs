@@ -179,10 +179,16 @@ impl AgentPinVerifier for DefaultAgentPinVerifier {
             .await
         };
 
-        // Persist updated pin store (may have new TOFU entries)
-        if let Err(e) = self.key_store.save_pin_store(&pin_store) {
-            tracing::warn!("Failed to persist AgentPin key store: {}", e);
-        }
+        // Persist updated pin store (may have new TOFU entries). A pin that
+        // is not saved is forgotten on restart, and the next credential for
+        // that domain would be trusted on first use all over again, so a
+        // save failure fails the verification.
+        self.key_store.save_pin_store(&pin_store).map_err(|e| {
+            tracing::error!("Failed to persist AgentPin key store: {}", e);
+            AgentPinError::KeyStoreError {
+                reason: format!("Failed to persist AgentPin key pins: {}", e),
+            }
+        })?;
 
         Ok(Self::convert_result(&result))
     }
@@ -291,6 +297,43 @@ impl AgentPinVerifier for MockAgentPinVerifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pin_store_save_failure_fails_verification() {
+        let dir = tempfile::tempdir().unwrap();
+        let discovery = dir.path().join("discovery");
+        std::fs::create_dir_all(&discovery).unwrap();
+        let store_dir = dir.path().join("pins");
+        let config = AgentPinConfig {
+            key_store_path: store_dir.join("agentpin_keys.json"),
+            discovery_mode: DiscoveryMode::Local,
+            local_discovery_dir: Some(discovery),
+            ..Default::default()
+        };
+        let verifier = DefaultAgentPinVerifier::new(config).unwrap();
+
+        // With a working store, a malformed credential is an ordinary
+        // verification failure, not an error.
+        let result = verifier
+            .verify_credential("not-a-credential")
+            .await
+            .unwrap();
+        assert!(!result.valid);
+
+        // Replace the store's directory with a regular file: loading sees no
+        // store (empty pins), but nothing can be saved there any more.
+        std::fs::remove_dir_all(&store_dir).unwrap();
+        std::fs::write(&store_dir, b"").unwrap();
+
+        let error = verifier
+            .verify_credential("not-a-credential")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, AgentPinError::KeyStoreError { .. }),
+            "{error}"
+        );
+    }
 
     #[tokio::test]
     async fn test_mock_verifier_success() {

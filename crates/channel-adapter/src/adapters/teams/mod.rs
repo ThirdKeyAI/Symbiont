@@ -250,6 +250,14 @@ async fn handle_teams_activity(
         );
     }
 
+    if let Err(error) = auth::validate_tenant(&state.config.tenant_id, &activity) {
+        tracing::warn!(%error, "Teams activity rejected");
+        return (
+            StatusCode::FORBIDDEN,
+            "activity tenant is not permitted".into(),
+        );
+    }
+
     // Parse into inbound message
     match events::parse_activity_to_message(&activity, &state.config.bot_id) {
         Ok(Some(msg)) => {

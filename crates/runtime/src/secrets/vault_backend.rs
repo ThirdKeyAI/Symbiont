@@ -24,6 +24,28 @@ pub struct VaultSecretStore {
     audit_sink: Option<BoxedAuditSink>,
 }
 
+/// Require TLS for the Vault address. Plaintext `http` would expose the
+/// Vault token and every secret on the wire, so it is accepted only for a
+/// loopback host (local development).
+fn validate_vault_url(raw: &str) -> Result<(), SecretError> {
+    let url = url::Url::parse(raw).map_err(|_| SecretError::ConfigurationError {
+        message: "Invalid Vault URL".into(),
+    })?;
+    let loopback = match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(addr)) => addr.is_loopback(),
+        Some(url::Host::Ipv6(addr)) => addr.is_loopback(),
+        None => false,
+    };
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if loopback => Ok(()),
+        _ => Err(SecretError::ConfigurationError {
+            message: "Vault URL must use https (http is allowed only for a loopback host)".into(),
+        }),
+    }
+}
+
 impl VaultSecretStore {
     /// Create a new VaultSecretStore with the given configuration and agent ID
     pub async fn new(
@@ -44,9 +66,7 @@ impl VaultSecretStore {
     /// Create and configure a Vault client
     async fn create_vault_client(config: &VaultConfig) -> Result<VaultClient, SecretError> {
         let mut settings_builder = VaultClientSettingsBuilder::default();
-        url::Url::parse(&config.url).map_err(|_| SecretError::ConfigurationError {
-            message: "Invalid Vault URL".into(),
-        })?;
+        validate_vault_url(&config.url)?;
         settings_builder.address(&config.url);
         // The configured backend owns authentication and TLS. Library defaults
         // otherwise select ambient VAULT_TOKEN and certificate settings.
@@ -315,6 +335,25 @@ impl VaultSecretStore {
     }
 }
 
+/// Reject secret keys that could address anything outside the calling
+/// agent's `agents/<agent_id>/secrets/` subtree. The key is interpolated
+/// into a Vault path, so a separator or a `..` segment would reach another
+/// agent's secrets.
+fn validate_secret_key(key: &str) -> Result<(), SecretError> {
+    let invalid = key.is_empty()
+        || key.contains('/')
+        || key.contains('\\')
+        || key.contains("..")
+        || key.chars().any(char::is_control);
+    if invalid {
+        return Err(SecretError::InvalidKeyFormat {
+            // Never echo control characters into logs or error output.
+            key: key.escape_default().to_string(),
+        });
+    }
+    Ok(())
+}
+
 #[async_trait]
 impl SecretStore for VaultSecretStore {
     /// Retrieve a secret by key from Vault KV v2
@@ -328,6 +367,7 @@ impl SecretStore for VaultSecretStore {
         ))
         .await?;
 
+        validate_secret_key(key)?;
         let path = self.get_secret_path(key);
 
         let result: Result<Secret, SecretError> = async {
@@ -498,6 +538,7 @@ impl VaultSecretStore {
         )
         .await?;
 
+        validate_secret_key(key)?;
         let path = self.get_secret_path(key);
 
         let result: Result<Secret, SecretError> = async {
@@ -599,6 +640,28 @@ mod tests {
     }
 
     #[test]
+    fn vault_url_requires_https_unless_loopback() {
+        for accepted in [
+            "https://vault.example.com:8200",
+            "http://localhost:8200",
+            "http://127.0.0.1:8200",
+            "http://127.8.9.10:8200",
+            "http://[::1]:8200",
+        ] {
+            assert!(validate_vault_url(accepted).is_ok(), "{accepted}");
+        }
+        for rejected in [
+            "http://vault.example.com:8200",
+            "http://10.0.0.5:8200",
+            "http://localhost.example.com:8200",
+            "ftp://localhost:8200",
+            "not a url",
+        ] {
+            assert!(validate_vault_url(rejected).is_err(), "{rejected}");
+        }
+    }
+
+    #[test]
     fn test_secret_path_generation() {
         let _config = create_test_config();
         // We can't easily test the full VaultSecretStore without a real Vault instance
@@ -609,6 +672,34 @@ mod tests {
         // This would normally be done in the VaultSecretStore
         let path = format!("agents/{}/secrets/{}", agent_id, "my-key");
         assert_eq!(path, expected_path);
+    }
+
+    #[test]
+    fn secret_keys_cannot_leave_the_agent_subtree() {
+        for key in ["my-key", "db_password", "api.token", "KEY_1"] {
+            assert!(validate_secret_key(key).is_ok(), "{key}");
+        }
+        for key in [
+            "",
+            "../other-agent/secrets/db",
+            "..",
+            "a/b",
+            "/absolute",
+            "nested/../../x",
+            "a..b",
+            "back\\slash",
+            "new\nline",
+            "nul\0byte",
+            "escape\u{1b}[0m",
+        ] {
+            assert!(
+                matches!(
+                    validate_secret_key(key),
+                    Err(SecretError::InvalidKeyFormat { .. })
+                ),
+                "{key:?}"
+            );
+        }
     }
 
     #[test]

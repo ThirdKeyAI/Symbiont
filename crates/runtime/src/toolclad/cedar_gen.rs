@@ -3,7 +3,7 @@
 //! Generates baseline Cedar policies from manifest metadata (risk tier,
 //! Cedar resource/action, human approval requirement).
 
-use super::manifest::Manifest;
+use super::manifest::{valid_cedar_action, valid_cedar_namespace, valid_tool_name, Manifest};
 
 /// Generate Cedar policy text for a single manifest.
 ///
@@ -14,12 +14,23 @@ use super::manifest::Manifest;
 /// effective `resource.risk_tier`, so a `high` or `critical` manifest *or*
 /// sub-command cannot run without `context.has_human_approval`. A missing
 /// approval attribute counts as no approval.
+///
+/// The name, resource and action become policy source text. Manifest
+/// validation holds them to identifier charsets; a manifest built without it
+/// that carries anything else yields no policy, never spliced text.
 pub fn generate_policy(manifest: &Manifest) -> Option<String> {
     let cedar = manifest.tool.cedar.as_ref()?;
     let tool_name = &manifest.tool.name;
     let resource = &cedar.resource;
     let action = &cedar.action;
     let risk = &manifest.tool.risk_tier;
+    if !valid_tool_name(tool_name)
+        || !valid_cedar_namespace(resource)
+        || !valid_cedar_action(action)
+        || !super::manifest::RISK_TIERS.contains(&risk.as_str())
+    {
+        return None;
+    }
     let scope =
         format!("    principal,\n    action == {resource}::Action::\"{action}\",\n    resource\n");
     let approved = "context has has_human_approval && context.has_human_approval == true";
@@ -102,6 +113,26 @@ format = "text"
         assert!(policy.contains("WARNING: High-risk tool"));
         assert!(policy.contains("forbid"));
         assert!(policy.contains("context.has_human_approval"));
+    }
+
+    #[test]
+    fn hostile_identity_text_yields_no_policy() {
+        let base = make_manifest("whois", "low", false);
+        assert!(generate_policy(&base).is_some());
+        let mut named = base.clone();
+        named.tool.name = "x\" || true || resource.base_tool == \"".into();
+        assert!(generate_policy(&named).is_none());
+        let mut line = base.clone();
+        line.tool.name = "x\npermit(principal, action, resource);".into();
+        assert!(generate_policy(&line).is_none());
+        let mut resource = base.clone();
+        resource.tool.cedar.as_mut().unwrap().resource =
+            "Tool::Test::Action::\"x\", resource); //".into();
+        assert!(generate_policy(&resource).is_none());
+        let mut action = base.clone();
+        action.tool.cedar.as_mut().unwrap().action =
+            "x\", resource); permit(principal, action == A::\"y".into();
+        assert!(generate_policy(&action).is_none());
     }
 
     #[test]

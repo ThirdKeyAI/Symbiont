@@ -65,10 +65,10 @@ fn validate_token(
         return None;
     }
     // Fallback: legacy env var
-    match std::env::var("SYMBIONT_API_TOKEN") {
-        Ok(expected) => bool::from(token.as_bytes().ct_eq(expected.as_bytes()))
+    match super::middleware::legacy_api_token() {
+        Some(expected) => bool::from(token.as_bytes().ct_eq(expected.as_bytes()))
             .then(|| super::invocations::AuthenticatedCaller::verified(token, None)),
-        Err(_) => None,
+        None => None,
     }
 }
 

@@ -120,6 +120,7 @@ async fn execute(matches: &ArgMatches) -> Result<(String, i32), String> {
     }
     let review = read_review(Path::new(arguments.get_one::<String>("review").unwrap()))?;
     let receipt = reconcile_invocation(&project, scope, id, review)?;
+    #[cfg_attr(not(feature = "cron"), allow(unused_mut))]
     let mut output =
         serde_json::json!({"status":"reconciled","resolution":receipt,"work_repeated":false});
     #[cfg(feature = "cron")]

@@ -244,6 +244,13 @@ async fn handle_slack_event(
 
     // Parse into inbound message and dispatch
     match events::parse_event_to_message(&envelope) {
+        Ok(Some(msg)) if !message_in_scope(&state.config, &msg.workspace_id, &msg.channel_id) => {
+            tracing::warn!(
+                channel_id = %msg.channel_id,
+                "Slack event ignored: workspace or channel not in configured scope"
+            );
+            (StatusCode::OK, String::new())
+        }
         Ok(Some(msg)) => {
             *state.last_message_at.write().await = Some(chrono::Utc::now());
             let handler = state.handler.clone();
@@ -306,6 +313,13 @@ async fn handle_slash_command(
     };
 
     let msg = events::parse_slash_command(&cmd);
+    if !message_in_scope(&state.config, &msg.workspace_id, &msg.channel_id) {
+        tracing::warn!(
+            channel_id = %msg.channel_id,
+            "Slash command rejected: workspace or channel not in configured scope"
+        );
+        return (StatusCode::FORBIDDEN, "out of scope".to_string());
+    }
     *state.last_message_at.write().await = Some(chrono::Utc::now());
 
     let handler = state.handler.clone();
@@ -316,6 +330,18 @@ async fn handle_slash_command(
     });
 
     (StatusCode::OK, "Processing...".to_string())
+}
+
+/// Whether a message falls inside the configured `workspace_id` / `channels`
+/// scope. An unset `workspace_id` and an empty `channels` list impose no
+/// restriction. Channel entries are Slack channel IDs.
+fn message_in_scope(config: &SlackConfig, workspace_id: &str, channel_id: &str) -> bool {
+    if let Some(expected) = config.workspace_id.as_deref().filter(|w| !w.is_empty()) {
+        if expected != workspace_id {
+            return false;
+        }
+    }
+    config.channels.is_empty() || config.channels.iter().any(|c| c == channel_id)
 }
 
 /// Health check endpoint.
@@ -372,6 +398,22 @@ mod tests {
         let result = SlackAdapter::new(config, Arc::new(NoopHandler));
         assert!(result.is_ok());
     }
+
+    #[test]
+    fn message_scope_enforces_workspace_and_channels_when_set() {
+        let open = SlackConfig::default();
+        assert!(message_in_scope(&open, "T1", "C1"));
+
+        let scoped = SlackConfig {
+            workspace_id: Some("T1".to_string()),
+            channels: vec!["C1".to_string()],
+            ..SlackConfig::default()
+        };
+        assert!(message_in_scope(&scoped, "T1", "C1"));
+        assert!(!message_in_scope(&scoped, "T2", "C1"));
+        assert!(!message_in_scope(&scoped, "T1", "C2"));
+    }
+
     fn callback_config() -> SlackConfig {
         SlackConfig {
             // Assembled rather than written as a literal so it cannot be

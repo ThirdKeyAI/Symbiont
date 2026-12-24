@@ -176,7 +176,17 @@ before any type-specific parsing and with nothing trimmed away:
 The shell-metacharacter blocklist (`;` `|` `&` `$` `` ` `` `(` `)` `{` `}`
 `[` `]` `<` `>` `!`) stays on top as defense in depth. `pattern` is anchored:
 `[a-z]+` is compiled as `^(?:[a-z]+)$`, a whole-value match. The explicit
-`literal_text` type is exempt and preserves its content as data.
+`literal_text` type is exempt from the character rules and preserves its
+content as data, but the leading-dash rule still applies to it: a value
+starting with `-` or `+` needs `allow_leading_dash = true`, because an
+unguarded operand would otherwise be read as an option. `string` values are
+bounded to 32 KiB, the same limit as `literal_text`.
+
+**Identity fields.** A tool name is 1–128 ASCII letters, digits, `_`, `-` or
+`.`, and does not start with `-` or `.`. `tool.cedar.resource` is Cedar
+identifiers joined by `::`, and `tool.cedar.action` is 1–128 ASCII letters,
+digits, `_`, `-`, `.` or `:`. A manifest outside these sets fails to load, so
+its text can never reach a generated Cedar policy.
 
 **Egress policy.** For `scope_target`, `url`, `ip_address` and `cidr`:
 

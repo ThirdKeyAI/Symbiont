@@ -17,9 +17,24 @@ pub enum Severity {
     Warning,
 }
 
+/// Largest DSL artifact the validator will lex and parse (1 MiB).
+const MAX_DSL_BYTES: usize = 1024 * 1024;
+
 /// Validate a DSL artifact string against project constraints.
 pub fn validate_dsl(dsl_text: &str, constraints: &ConstraintRules) -> Result<Vec<ValidationIssue>> {
     let mut issues = Vec::new();
+
+    if dsl_text.len() > MAX_DSL_BYTES {
+        issues.push(ValidationIssue {
+            severity: Severity::Error,
+            message: format!(
+                "DSL artifact is {} bytes; the limit is {} bytes",
+                dsl_text.len(),
+                MAX_DSL_BYTES
+            ),
+        });
+        return Ok(issues);
+    }
 
     // Text-based constraint checks run FIRST, regardless of parse success.
     // A forbidden capability in the raw text is a policy violation even if the DSL is malformed.
@@ -98,6 +113,15 @@ mod tests {
         let dsl = r#"agent TestAgent { name: "Test" version: "1.0" }"#;
         let issues = validate_dsl(dsl, &test_constraints()).unwrap();
         assert!(issues.is_empty(), "Expected no issues, got: {:?}", issues);
+    }
+
+    #[test]
+    fn oversized_dsl_is_rejected_before_parsing() {
+        let dsl = " ".repeat(MAX_DSL_BYTES + 1);
+        let issues = validate_dsl(&dsl, &ConstraintRules::default()).unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].severity, Severity::Error);
+        assert!(issues[0].message.contains("limit"));
     }
 
     #[test]

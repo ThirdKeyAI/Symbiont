@@ -119,6 +119,12 @@ impl crate::scheduler::invocations::InvocationAdmissionGate for CronAdmissionGat
     }
 }
 
+/// The invocation store gives this answer when its lock stayed held: the
+/// claim was not read, so nothing is known about the run.
+fn store_was_busy(error: &str) -> bool {
+    error.starts_with("invocation store busy")
+}
+
 impl CronScheduler {
     /// The UUID and caller context come from a trusted, authenticated adapter.
     pub async fn trigger_identified(
@@ -170,6 +176,11 @@ impl CronScheduler {
             .await
         {
             Ok(existing) => existing,
+            // A busy store says nothing about the run. Leave the occurrence as
+            // it is, so the next recovery scan asks again.
+            Err(error) if store_was_busy(&error) => {
+                return Err(CronSchedulerError::Scheduler(error))
+            }
             Err(error) => {
                 self.finish_unknown(
                     &occurrence,
@@ -234,15 +245,21 @@ impl CronScheduler {
                     .lookup_identified_invocation(&config, &input, &identity)
                     .await
                     .map_err(CronSchedulerError::Scheduler)?;
-                let audit = match existing {
-                    Some(ExistingInvocation::Unresolved { audit }) => audit,
-                    _ => None,
-                };
-                // finish_occurrence is idempotent and reports whether it applied,
-                // so this is safe whatever the lookup found. Skipping it left a
-                // refused run with no reason recorded at all.
-                self.finish_unknown(&occurrence, audit.as_ref(), &recorded)
-                    .await?;
+                match existing {
+                    // No claim exists, so nothing ran. A policy or credential
+                    // refusal already recorded its reason in the gate. Anything
+                    // else (a busy store, a full one, a concurrency limit) is
+                    // not an outcome: the occurrence stays as it is and the
+                    // next recovery scan admits it again.
+                    None => {}
+                    Some(ExistingInvocation::Unresolved { audit }) => {
+                        self.finish_unknown(&occurrence, audit.as_ref(), &recorded)
+                            .await?;
+                    }
+                    // Another process owns or finished this run. Its outcome
+                    // stands; marking it unknown here would hide a real result.
+                    Some(existing) => self.reconcile_existing(&occurrence, &existing).await?,
+                }
                 return Err(refusal.unwrap_or(CronSchedulerError::Scheduler(error)));
             }
         };
@@ -508,6 +525,61 @@ mod tests {
         assert!(history[0].error.as_deref().unwrap().contains("policy"));
         assert_eq!(cron.metrics().runs_skipped_policy, 1);
         assert!(!scheduler.has_agent(agent_id));
+        cron.shutdown().await;
+        scheduler.shutdown().await.unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn busy_invocation_store_leaves_the_occurrence_for_a_retry() {
+        use super::super::tests::{make_scheduler, test_agent_config};
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        use std::os::unix::io::AsRawFd;
+        let (cron, scheduler) = make_scheduler().await;
+        let id = cron
+            .add_job(CronJobDefinition::new(
+                "busy-store".into(),
+                "0 0 0 1 1 * 2099".into(),
+                "UTC".into(),
+                test_agent_config(),
+            ))
+            .await
+            .unwrap();
+        let store = scheduler
+            .invocation_project()
+            .unwrap()
+            .join(".symbiont/invocations");
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&store)
+            .unwrap();
+        let lock = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(store.join("store.lock"))
+            .unwrap();
+        // SAFETY: flock acts only on the live file descriptor.
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) }, 0);
+        let identity = InvocationIdentity {
+            id: Uuid::new_v4(),
+            context: serde_json::json!({"caller":"fixture"}),
+        };
+        let refused = cron.trigger_identified(id, identity.clone()).await;
+        assert!(
+            matches!(&refused, Err(CronSchedulerError::Scheduler(e)) if e.contains("store busy")),
+            "{refused:?}"
+        );
+        // Nothing ran and nothing is known: no unresolved row, no failed run.
+        assert!(!cron.store.job_has_unresolved_occurrence(id).await.unwrap());
+        assert_eq!(cron.metrics().runs_failed, 0);
+        drop(lock);
+        assert!(matches!(
+            cron.trigger_identified(id, identity).await,
+            Ok(Admission::Queued { .. })
+        ));
         cron.shutdown().await;
         scheduler.shutdown().await.unwrap();
     }

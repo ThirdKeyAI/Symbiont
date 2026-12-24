@@ -10,12 +10,34 @@ use crate::error::{ReplError, Result};
 pub struct Parser {
     tokens: Vec<Token>,
     current: usize,
+    /// Open nesting steps (nested expressions, operator chains, blocks).
+    depth: usize,
 }
+
+/// Upper bound on nesting so hostile input cannot exhaust the stack, either
+/// in the recursive descent itself or when the resulting AST is walked.
+const MAX_NESTING_DEPTH: usize = 32;
 
 impl Parser {
     /// Create a new parser with the given tokens
     pub fn new(tokens: Vec<Token>) -> Self {
-        Self { tokens, current: 0 }
+        Self {
+            tokens,
+            current: 0,
+            depth: 0,
+        }
+    }
+
+    /// Record one more nesting step, refusing input nested past the limit.
+    fn enter_nesting(&mut self) -> Result<()> {
+        if self.depth >= MAX_NESTING_DEPTH {
+            return Err(ReplError::Parsing(format!(
+                "Nesting too deep: limit is {} levels",
+                MAX_NESTING_DEPTH
+            )));
+        }
+        self.depth += 1;
+        Ok(())
     }
 
     /// Parse the tokens into a program AST
@@ -309,6 +331,14 @@ impl Parser {
 
     /// Parse a block of statements
     fn parse_block(&mut self) -> Result<Block> {
+        let base_depth = self.depth;
+        self.enter_nesting()?;
+        let block = self.parse_block_inner();
+        self.depth = base_depth;
+        block
+    }
+
+    fn parse_block_inner(&mut self) -> Result<Block> {
         let start_span = self.current_span();
         self.consume_token(TokenType::LeftBrace, "Expected '{'")?;
 
@@ -510,7 +540,14 @@ impl Parser {
 
     /// Parse an expression
     fn parse_expression(&mut self) -> Result<Expression> {
-        self.parse_assignment()
+        // Operator chains and nested operands below charge `depth` without
+        // releasing it; the whole charge is released here, once per
+        // expression.
+        let base_depth = self.depth;
+        self.enter_nesting()?;
+        let expr = self.parse_assignment();
+        self.depth = base_depth;
+        expr
     }
 
     /// Parse assignment expression
@@ -519,6 +556,7 @@ impl Parser {
 
         if self.match_token(&TokenType::Assign) {
             let start_span = self.get_expression_span(&expr);
+            self.enter_nesting()?;
             let value = self.parse_assignment()?;
             let end_span = self.get_expression_span(&value);
 
@@ -540,6 +578,7 @@ impl Parser {
         let mut expr = self.parse_logical_and()?;
 
         while self.match_token(&TokenType::Or) {
+            self.enter_nesting()?;
             let start_span = self.get_expression_span(&expr);
             let operator = BinaryOperator::Or;
             let right = self.parse_logical_and()?;
@@ -564,6 +603,7 @@ impl Parser {
         let mut expr = self.parse_equality()?;
 
         while self.match_token(&TokenType::And) {
+            self.enter_nesting()?;
             let start_span = self.get_expression_span(&expr);
             let operator = BinaryOperator::And;
             let right = self.parse_equality()?;
@@ -588,6 +628,7 @@ impl Parser {
         let mut expr = self.parse_comparison()?;
 
         while let Some(op) = self.match_binary_operator(&[TokenType::Equal, TokenType::NotEqual]) {
+            self.enter_nesting()?;
             let start_span = self.get_expression_span(&expr);
             let right = self.parse_comparison()?;
             let end_span = self.get_expression_span(&right);
@@ -616,6 +657,7 @@ impl Parser {
             TokenType::LessThan,
             TokenType::LessThanOrEqual,
         ]) {
+            self.enter_nesting()?;
             let start_span = self.get_expression_span(&expr);
             let right = self.parse_addition()?;
             let end_span = self.get_expression_span(&right);
@@ -639,6 +681,7 @@ impl Parser {
         let mut expr = self.parse_multiplication()?;
 
         while let Some(op) = self.match_binary_operator(&[TokenType::Plus, TokenType::Minus]) {
+            self.enter_nesting()?;
             let start_span = self.get_expression_span(&expr);
             let right = self.parse_multiplication()?;
             let end_span = self.get_expression_span(&right);
@@ -664,6 +707,7 @@ impl Parser {
         while let Some(op) =
             self.match_binary_operator(&[TokenType::Multiply, TokenType::Divide, TokenType::Modulo])
         {
+            self.enter_nesting()?;
             let start_span = self.get_expression_span(&expr);
             let right = self.parse_unary()?;
             let end_span = self.get_expression_span(&right);
@@ -686,6 +730,7 @@ impl Parser {
     fn parse_unary(&mut self) -> Result<Expression> {
         if let Some(op) = self.match_unary_operator(&[TokenType::Not, TokenType::Minus]) {
             let start_span = self.previous_span();
+            self.enter_nesting()?;
             let operand = self.parse_unary()?;
             let end_span = self.get_expression_span(&operand);
 
@@ -708,6 +753,7 @@ impl Parser {
 
         loop {
             if self.match_token(&TokenType::Dot) {
+                self.enter_nesting()?;
                 let start_span = self.get_expression_span(&expr);
                 let field = if let TokenType::Identifier(name) = &self.advance().token_type {
                     name.clone()
@@ -746,6 +792,7 @@ impl Parser {
                     });
                 }
             } else if self.match_token(&TokenType::LeftBracket) {
+                self.enter_nesting()?;
                 let start_span = self.get_expression_span(&expr);
                 let index = self.parse_expression()?;
                 self.consume_token(TokenType::RightBracket, "Expected ']' after index")?;
@@ -1558,5 +1605,29 @@ mod tests {
         } else {
             panic!("Expected function declaration");
         }
+    }
+
+    #[test]
+    fn deeply_nested_input_is_rejected_without_overflowing_the_stack() {
+        let wrap = |expr: String| format!("function f() {{ return {} }}", expr);
+
+        let nested = wrap(format!("{}1{}", "(".repeat(100_000), ")".repeat(100_000)));
+        assert!(
+            matches!(parse_source(&nested), Err(ReplError::Parsing(m)) if m.contains("Nesting too deep"))
+        );
+
+        let unary = wrap(format!("{}1", "-".repeat(100_000)));
+        assert!(
+            matches!(parse_source(&unary), Err(ReplError::Parsing(m)) if m.contains("Nesting too deep"))
+        );
+
+        let chain = wrap(vec!["1"; 100_000].join(" + "));
+        assert!(
+            matches!(parse_source(&chain), Err(ReplError::Parsing(m)) if m.contains("Nesting too deep"))
+        );
+
+        // Ordinary nesting and wide (not deep) input still parse.
+        let ok = wrap(format!("[{}]", vec!["((1 + 2) * -3)"; 1_000].join(", ")));
+        assert!(parse_source(&ok).is_ok());
     }
 }

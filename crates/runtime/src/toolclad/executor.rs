@@ -1965,6 +1965,23 @@ pub(crate) fn percent_encode(value: &str) -> String {
     out
 }
 
+/// Refuse a rendered URL whose path holds a `.` or `..` segment. Both pass
+/// `percent_encode` unchanged, and URL normalization would resolve them and
+/// move the request to an endpoint the manifest did not name.
+fn reject_dot_segments(url: &str) -> Result<(), String> {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let rest = rest.split(['?', '#']).next().unwrap_or("");
+    let path = rest.find('/').map_or("", |start| &rest[start..]);
+    let dot = |segment: &str| {
+        let segment = segment.to_ascii_lowercase().replace("%2e", ".");
+        matches!(segment.as_str(), "." | "..")
+    };
+    if path.split('/').any(dot) {
+        return Err("HTTP URL path must not contain '.' or '..' segments".into());
+    }
+    Ok(())
+}
+
 /// JSON-escape a value for placement inside a JSON string literal.
 fn json_escape(value: &str) -> String {
     let quoted = serde_json::to_string(value).unwrap_or_default();
@@ -1997,6 +2014,7 @@ fn resolve_http_destination(
     if value.len() > 8192 || value.bytes().any(|byte| byte.is_ascii_control()) {
         return Err("HTTP URL contains control characters or exceeds 8 KiB".into());
     }
+    reject_dot_segments(&value)?;
     let parsed = super::validator::strict_url_parse(&value)?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("HTTP URL must use http or https".into());
@@ -2401,6 +2419,41 @@ format = "json"
             ..Default::default()
         };
         assert!(resolve_http_destination(&http, &args, Some(&scope)).is_ok());
+    }
+
+    #[test]
+    fn http_path_arguments_cannot_add_dot_segments() {
+        let http = super::super::manifest::HttpDef {
+            capability: None,
+            method: "GET".into(),
+            url: "https://example.com/users/{id}/profile".into(),
+            headers: HashMap::new(),
+            body_template: None,
+            success_status: vec![],
+            error_status: vec![],
+        };
+        for id in ["..", "."] {
+            let args = HashMap::from([("id".to_string(), id.to_string())]);
+            assert!(resolve_http_destination(&http, &args, None)
+                .unwrap_err()
+                .contains("segments"));
+        }
+        for url in [
+            "https://example.com/a/../b",
+            "https://example.com/a/.",
+            "https://example.com/a/%2E%2e/b",
+            "https://example.com/..?q=1",
+        ] {
+            assert!(reject_dot_segments(url).is_err(), "{url}");
+        }
+        for url in [
+            "https://example.com/a/v1.2/b..c",
+            "https://example.com/a?q=../x",
+            "https://example.com?q=a/../b",
+            "https://example.com/a#/../b",
+        ] {
+            assert!(reject_dot_segments(url).is_ok(), "{url}");
+        }
     }
 
     #[test]
