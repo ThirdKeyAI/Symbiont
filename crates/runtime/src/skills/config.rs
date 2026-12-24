@@ -13,8 +13,11 @@ pub struct SkillsConfig {
     pub auto_pin: bool,
     /// Enable content scanning (ClawHavoc defense).
     pub scan_enabled: bool,
-    /// User-defined deny patterns (regex strings).
+    /// User-defined blocking deny patterns (regex strings, High severity).
+    /// Invalid patterns fail the complete scan configuration.
     pub custom_deny_patterns: Vec<String>,
+    /// Opt-in operator-owned signed rule store. Missing/invalid packs fail scans.
+    pub rule_pack_dir: Option<PathBuf>,
 }
 
 impl Default for SkillsConfig {
@@ -38,6 +41,7 @@ impl Default for SkillsConfig {
             auto_pin: true,
             scan_enabled: true,
             custom_deny_patterns: Vec::new(),
+            rule_pack_dir: None,
         }
     }
 }

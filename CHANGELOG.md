@@ -164,6 +164,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     - `symbi deploy` accepts only agent names made of letters, digits, `_`
       and `-` (at most 64 characters).
 
+- Opt-in signed ClawHavoc feeds add reviewed rules using independently pinned
+  P-256 keys, bounded HTTPS downloads, whole-pack validation, monotonic versions,
+  expiry checks and atomic activation retaining the previous verified pack.
+  `skills rules init/update/status/sign` manages feeds and publisher artifacts;
+  `skills scan --rules-dir` and `SkillsConfig.rule_pack_dir` select installed rules.
+  No default feed or production signing key is shipped.
+- ClawHavoc custom content/file denies now block rather than warn. Invalid rule
+  configurations fail closed, and fallible constructors expose validation errors.
+  `WarnContentPattern` provides an explicit advisory alternative. Custom finding
+  IDs now contain pattern digests rather than the patterns themselves.
+- The setuid/setgid rule distinguishes special permission bits from ordinary
+  three-digit modes; `chmod 600` and removing setuid no longer trigger it.
+- Skill scan results identify the engine, semantics, bundled ruleset and complete
+  policy digest. `symbi skills scan` supports `--json`, `--deny-pattern` and
+  `--warn-pattern`; a regression corpus covers blocking and legitimate controls.
+
 ## [3.0.2] - 2026-12-21
 
 ### Added

@@ -85,7 +85,10 @@ impl SkillLoader {
                 .iter()
                 .map(|p| super::scanner::ScanRule::DenyContentPattern(p.clone()))
                 .collect();
-            Some(SkillScanner::with_custom_rules(custom_rules))
+            Some(match &config.rule_pack_dir {
+                Some(dir) => SkillScanner::with_rule_store(custom_rules, Default::default(), dir),
+                None => SkillScanner::with_custom_rules(custom_rules),
+            })
         } else {
             None
         };
@@ -781,6 +784,7 @@ mod tests {
             auto_pin: false,
             scan_enabled: true,
             custom_deny_patterns: vec![],
+            rule_pack_dir: None,
         };
         let mut loader = SkillLoader::new(config);
         let skill = loader.load_skill(&skill_dir).unwrap();
@@ -810,6 +814,7 @@ mod tests {
             auto_pin: false,
             scan_enabled: false,
             custom_deny_patterns: vec![],
+            rule_pack_dir: None,
         };
         let mut loader = SkillLoader::new(config);
         let skills = loader.load_all();
@@ -837,6 +842,7 @@ mod tests {
             auto_pin: false,
             scan_enabled: false,
             custom_deny_patterns: vec![],
+            rule_pack_dir: None,
         };
         let mut loader = SkillLoader::new(config);
         let skills = loader.load_all();
@@ -858,8 +864,32 @@ mod tests {
             auto_pin: false,
             scan_enabled: false,
             custom_deny_patterns: vec![],
+            rule_pack_dir: None,
         };
         let loader = SkillLoader::new(config);
         assert!(loader.is_unsigned_allowed(&skill_dir));
+    }
+
+    #[test]
+    fn configured_denies_and_invalid_rules_fail_loaded_skill_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("SKILL.md"), "# Fixture\nsynthetic-secret").unwrap();
+        for pattern in ["synthetic-secret", "["] {
+            let mut loader = SkillLoader::new(SkillsConfig {
+                custom_deny_patterns: vec![pattern.into()],
+                ..SkillsConfig::default()
+            });
+            let skill = loader.load_skill(dir.path()).unwrap();
+            let result = skill.scan_result.unwrap();
+            assert!(!result.passed);
+            assert_eq!(
+                result.identity.ruleset_version,
+                super::super::scanner::BUILTIN_RULESET_VERSION
+            );
+            assert_eq!(
+                result.findings[0].severity,
+                super::super::scanner::ScanSeverity::High
+            );
+        }
     }
 }

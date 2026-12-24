@@ -31,6 +31,7 @@ SCRIPTS = {
     'container_fixture_profile.py', 'test_container_fixture_profile.py',
     'worker_origin_observer.py', 'test-cron-occurrences.py',
     'test-direct-inference.py', 'test-workflow-execution.py', 'test-shell-governance.py',
+    'test-skills-scanner.py', 'test-skills-updater.py',
     'containment_probe.py', 'test-containment-evidence.py',
     'verify-containment-evidence.py', 'test-containment-evidence-scoring.py',
     'test-containment-evidence-integrity.py',
