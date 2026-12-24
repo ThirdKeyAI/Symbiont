@@ -64,31 +64,17 @@ impl MattermostAdapter {
             ));
         }
 
-        // Refuse to construct in production without a webhook_secret.
         // Mattermost outgoing webhooks carry a shared token in the payload
-        // (`token` field). Without a configured secret every inbound request
-        // is accepted, which in production means anyone who can reach the
-        // webhook URL can impersonate Mattermost.
-        if config.webhook_secret.is_none() {
-            let env = std::env::var("SYMBIONT_ENV").unwrap_or_default();
-            let is_prod =
-                env.eq_ignore_ascii_case("production") || env.eq_ignore_ascii_case("prod");
-            let allow_unsigned = std::env::var("SYMBIONT_MATTERMOST_ALLOW_UNSIGNED")
-                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-                .unwrap_or(false);
-            if is_prod && !allow_unsigned {
-                return Err(ChannelAdapterError::Config(
-                    "Mattermost webhook_secret is required when SYMBIONT_ENV=production. \
-                     Set mattermost.webhook_secret (preferred) or set \
-                     SYMBIONT_MATTERMOST_ALLOW_UNSIGNED=1 to opt in to accepting \
-                     unauthenticated webhooks (not recommended)."
-                        .to_string(),
-                ));
-            }
-            tracing::warn!(
-                "Mattermost adapter starting without webhook_secret — inbound \
-                 requests are NOT verified. Do not use in production."
-            );
+        // (`token` field). Every inbound request can invoke an agent, so the
+        // token is mandatory regardless of deployment environment.
+        if config
+            .webhook_secret
+            .as_ref()
+            .is_none_or(|secret| secret.trim().is_empty())
+        {
+            return Err(ChannelAdapterError::Config(
+                "Mattermost webhook_secret is required for authenticated webhooks".into(),
+            ));
         }
 
         let api_client = MattermostApiClient::new(&config.server_url, &config.bot_token)?;
@@ -227,13 +213,31 @@ async fn handle_mattermost_webhook(
         }
     };
 
-    // Verify webhook token if configured
-    if let Some(ref secret) = state.config.webhook_secret {
-        let received_token = payload.token.as_deref().unwrap_or("");
-        if let Err(e) = signature::verify_webhook_token(secret, received_token) {
-            tracing::warn!("Mattermost webhook token verification failed: {}", e);
-            return (StatusCode::UNAUTHORIZED, "invalid token".to_string());
-        }
+    // Always verify the webhook token; there is no unauthenticated mode.
+    let Some(secret) = state
+        .config
+        .webhook_secret
+        .as_deref()
+        .filter(|secret| !secret.trim().is_empty())
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            "webhook secret required".to_string(),
+        );
+    };
+    let received_token = payload.token.as_deref().unwrap_or("");
+    if let Err(e) = signature::verify_webhook_token(secret, received_token) {
+        tracing::warn!("Mattermost webhook token verification failed: {}", e);
+        return (StatusCode::UNAUTHORIZED, "invalid token".to_string());
+    }
+
+    // Enforce the configured team and channel scope.
+    if !payload_in_scope(&state.config, &payload) {
+        tracing::warn!(
+            channel_id = %payload.channel_id,
+            "Mattermost webhook rejected: team or channel not in configured scope"
+        );
+        return (StatusCode::FORBIDDEN, "out of scope".to_string());
     }
 
     // Parse into inbound message
@@ -253,6 +257,29 @@ async fn handle_mattermost_webhook(
             (StatusCode::OK, String::new())
         }
     }
+}
+
+/// Whether a payload falls inside the configured `team_id` / `channels` scope.
+///
+/// An unset `team_id` and an empty `channels` list impose no restriction.
+/// Channel entries match either the channel ID or the channel name.
+fn payload_in_scope(config: &MattermostConfig, payload: &events::OutgoingWebhookPayload) -> bool {
+    if let Some(team_id) = config.team_id.as_deref().filter(|t| !t.is_empty()) {
+        if payload.team_id.as_deref() != Some(team_id) {
+            return false;
+        }
+    }
+    if !config.channels.is_empty() {
+        let name = payload.channel_name.as_deref();
+        let allowed = config.channels.iter().any(|c| {
+            let c = c.trim_start_matches('#');
+            c == payload.channel_id || Some(c) == name
+        });
+        if !allowed {
+            return false;
+        }
+    }
+    true
 }
 
 /// Health check endpoint.
@@ -302,9 +329,76 @@ mod tests {
         let config = MattermostConfig {
             server_url: "https://mm.example.com".to_string(),
             bot_token: "token-123".to_string(),
+            webhook_secret: Some("synthetic-webhook-secret".to_string()),
             ..MattermostConfig::default()
         };
         let result = MattermostAdapter::new(config, Arc::new(NoopHandler));
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn mattermost_adapter_requires_a_nonempty_webhook_secret() {
+        for secret in [None, Some(String::new()), Some("   ".to_string())] {
+            let config = MattermostConfig {
+                server_url: "https://mm.example.com".to_string(),
+                bot_token: "token-123".to_string(),
+                webhook_secret: secret,
+                ..MattermostConfig::default()
+            };
+            assert!(MattermostAdapter::new(config, Arc::new(NoopHandler)).is_err());
+        }
+    }
+
+    fn scope_payload(
+        team: &str,
+        channel_id: &str,
+        channel_name: &str,
+    ) -> events::OutgoingWebhookPayload {
+        events::OutgoingWebhookPayload {
+            token: None,
+            team_id: Some(team.to_string()),
+            team_domain: None,
+            channel_id: channel_id.to_string(),
+            channel_name: Some(channel_name.to_string()),
+            timestamp: None,
+            user_id: "user-1".to_string(),
+            user_name: None,
+            post_id: None,
+            text: None,
+            trigger_word: None,
+            file_ids: None,
+        }
+    }
+
+    #[test]
+    fn payload_scope_enforces_team_and_channels_when_set() {
+        let open = MattermostConfig::default();
+        assert!(payload_in_scope(
+            &open,
+            &scope_payload("t1", "c1", "general")
+        ));
+
+        let scoped = MattermostConfig {
+            team_id: Some("t1".to_string()),
+            channels: vec!["c1".to_string(), "#ops".to_string()],
+            ..MattermostConfig::default()
+        };
+        assert!(payload_in_scope(
+            &scoped,
+            &scope_payload("t1", "c1", "general")
+        ));
+        assert!(payload_in_scope(&scoped, &scope_payload("t1", "c9", "ops")));
+        assert!(!payload_in_scope(
+            &scoped,
+            &scope_payload("t2", "c1", "general")
+        ));
+        assert!(!payload_in_scope(
+            &scoped,
+            &scope_payload("t1", "c9", "random")
+        ));
+
+        let mut no_team = scope_payload("t1", "c1", "general");
+        no_team.team_id = None;
+        assert!(!payload_in_scope(&scoped, &no_team));
     }
 }

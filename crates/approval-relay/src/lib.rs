@@ -69,14 +69,16 @@ pub async fn start_with_tty<T: cli::Tty + 'static>(
     ),
     Box<dyn std::error::Error>,
 > {
-    let audit = Arc::new(ApprovalAuditLogger::new(audit_path.into()));
-    let cli = Arc::new(CliPrompter::new(tty, user_label));
-
-    // Resolve Slack config
+    // Resolve Slack config first: an enabled Slack channel with an empty
+    // signing secret or no approvers must fail at startup, before anything
+    // is spawned.
     let resolved: Option<ResolvedSlackConfig> = match slack_config {
         Some(cfg) => cfg.resolve()?,
         None => None,
     };
+
+    let audit = Arc::new(ApprovalAuditLogger::new(audit_path.into()));
+    let cli = Arc::new(CliPrompter::new(tty, user_label));
 
     let slack = match resolved {
         Some(ref cfg) => {
@@ -112,28 +114,62 @@ mod tests {
     use chrono::Utc;
     use uuid::Uuid;
 
-    struct TestTty;
+    /// Approves the one request each test sends.
+    struct TestTty(String);
+
+    impl TestTty {
+        fn approving(request_id: &Uuid) -> Self {
+            Self(format!("approve {}\n", cli::prompt_id(request_id)))
+        }
+    }
 
     #[async_trait]
     impl Tty for TestTty {
         fn print(&self, _msg: &str) {}
         fn println(&self, _msg: &str) {}
         fn read_line(&self) -> std::io::Result<String> {
-            Ok("y\n".into())
+            Ok(self.0.clone())
         }
+    }
+
+    #[tokio::test]
+    async fn start_refuses_slack_without_approvers() {
+        let dir = tempfile::tempdir().unwrap();
+        let slack_cfg = SlackApprovalConfig {
+            enabled: true,
+            bot_token: Some("xoxb-test".into()),
+            signing_secret: Some("secret".into()),
+            channel_id: Some("C123".into()),
+            ..Default::default()
+        };
+
+        let result = start_with_tty(
+            TestTty::approving(&Uuid::new_v4()),
+            Some(slack_cfg),
+            dir.path().join("audit.jsonl"),
+            "tester",
+        )
+        .await;
+        let err = match result {
+            Ok(_) => panic!("Slack approval started without any approver"),
+            Err(err) => err,
+        };
+        assert!(err.to_string().contains("approver_user_ids"));
     }
 
     #[tokio::test]
     async fn start_with_tty_cli_only() {
         let dir = tempfile::tempdir().unwrap();
         let audit_path = dir.path().join("audit.jsonl");
+        let request_id = Uuid::new_v4();
 
-        let (tx, handle) = start_with_tty(TestTty, None, &audit_path, "tester")
-            .await
-            .unwrap();
+        let (tx, handle) =
+            start_with_tty(TestTty::approving(&request_id), None, &audit_path, "tester")
+                .await
+                .unwrap();
 
         let req = ApprovalRequest {
-            request_id: Uuid::new_v4(),
+            request_id,
             context_id: "test-ctx".into(),
             agent_name: "agent".into(),
             tool: "tool".into(),
@@ -158,18 +194,24 @@ mod tests {
     async fn start_with_disabled_slack() {
         let dir = tempfile::tempdir().unwrap();
         let audit_path = dir.path().join("audit.jsonl");
+        let request_id = Uuid::new_v4();
 
         let slack_cfg = SlackApprovalConfig {
             enabled: false,
             ..Default::default()
         };
 
-        let (tx, handle) = start_with_tty(TestTty, Some(slack_cfg), &audit_path, "tester")
-            .await
-            .unwrap();
+        let (tx, handle) = start_with_tty(
+            TestTty::approving(&request_id),
+            Some(slack_cfg),
+            &audit_path,
+            "tester",
+        )
+        .await
+        .unwrap();
 
         let req = ApprovalRequest {
-            request_id: Uuid::new_v4(),
+            request_id,
             context_id: "test-ctx".into(),
             agent_name: "agent".into(),
             tool: "tool".into(),

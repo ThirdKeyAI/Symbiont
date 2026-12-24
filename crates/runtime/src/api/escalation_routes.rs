@@ -59,9 +59,12 @@ fn approver_from_key(validated: &Option<Extension<ValidatedKey>>) -> Approver {
 #[cfg(feature = "http-api")]
 pub async fn list_approvals(
     Extension(queue): Extension<Arc<EscalationQueue>>,
-    _validated: Option<Extension<ValidatedKey>>,
-) -> Json<Vec<HeldAction>> {
-    Json(list_pending_inner(&queue).await)
+    validated: Option<Extension<ValidatedKey>>,
+) -> Result<Json<Vec<HeldAction>>, (StatusCode, Json<ErrorResponse>)> {
+    // Held actions carry summaries and context of every agent, so listing them
+    // is admin-only like resolving them.
+    super::routes::require_admin(validated.as_deref())?;
+    Ok(Json(list_pending_inner(&queue).await))
 }
 
 /// Approve a held action by ID.
@@ -174,6 +177,22 @@ mod tests {
     use crate::escalation::{EscalationQueue, EscalationRequest, HeldActionKind};
     use std::sync::Arc;
     use std::time::Duration;
+
+    #[cfg(feature = "http-api")]
+    #[tokio::test]
+    async fn listing_held_actions_is_admin_only() {
+        let q = Arc::new(EscalationQueue::new());
+
+        let scoped = scoped_key(Some(vec!["agent-a".to_string()]));
+        let refused = list_approvals(Extension(q.clone()), Some(Extension(scoped))).await;
+        assert_eq!(refused.unwrap_err().0, StatusCode::FORBIDDEN);
+
+        let admin = scoped_key(None);
+        assert!(list_approvals(Extension(q.clone()), Some(Extension(admin)))
+            .await
+            .is_ok());
+        assert!(list_approvals(Extension(q), None).await.is_ok());
+    }
 
     #[tokio::test]
     async fn list_returns_pending_and_approve_resolves() {

@@ -7,7 +7,7 @@ use crate::{
 use anyhow::Context;
 use serde::Deserialize;
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io::Write,
     os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
     path::Path,
@@ -18,7 +18,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, BufReader},
     net::{UnixListener, UnixStream},
-    process::Command,
+    process::{Child, Command},
     task::JoinSet,
     time::{sleep_until, timeout},
 };
@@ -35,10 +35,22 @@ const CLIENT_WAIT: Duration = Duration::from_secs(5);
 const DOCKER_WAIT: Duration = Duration::from_secs(15);
 const CREATE_WAIT: Duration = Duration::from_secs(30);
 const STREAM_LIMIT: usize = 64 * 1024;
+/// How long a creation with no known outcome must stay absent before its
+/// lease is released. While the service lives, its client is gone by then
+/// (killed at `CREATE_WAIT` at the latest), so this bounds how late a request
+/// still held by the daemon may surface. A client that outlived a killed
+/// service has no such limit, and nothing bounds the daemon: the released
+/// lease stays watched for `RELEASED_WATCH`.
+const ABSENCE_GRACE: Duration = Duration::from_secs(60);
+/// How long a lease released without a known creation outcome stays watched
+/// for a container that surfaces after its record is gone.
+const RELEASED_WATCH: Duration = Duration::from_secs(600);
 
 pub(crate) struct State {
     store: Arc<Mutex<Store>>,
     active: Mutex<HashSet<uuid::Uuid>>,
+    /// When each unresolved creation was first observed without a container.
+    absent: Mutex<HashMap<uuid::Uuid, Instant>>,
     host: Option<Arc<crate::host::HostProfile>>,
     #[cfg(target_os = "linux")]
     delegated: Option<Arc<crate::delegated::Group>>,
@@ -63,8 +75,49 @@ impl State {
         self.storage(move |s| s.write(&record)).await
     }
     async fn forget(&self, lease: uuid::Uuid) -> anyhow::Result<()> {
+        self.observed(lease);
         self.storage(move |s| s.remove(lease)).await
     }
+    /// A container was seen, or the lease is gone: restart its absence clock.
+    fn observed(&self, lease: uuid::Uuid) {
+        if let Ok(mut absent) = self.absent.lock() {
+            absent.remove(&lease);
+        }
+    }
+    /// `now` must have been read before the lookups that found the lease
+    /// absent, so that their answers are never older than the clock.
+    fn absence_outlasted_grace(&self, lease: uuid::Uuid, now: Instant) -> anyhow::Result<bool> {
+        let mut absent = self
+            .absent
+            .lock()
+            .map_err(|_| anyhow::anyhow!("lease registry poisoned"))?;
+        Ok(outlasted_grace(&mut absent, lease, now))
+    }
+}
+
+/// Seconds since the Unix epoch. A released lease is timed by the wall
+/// clock because the watch must outlive the service.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// Whether the watch of a lease released at `since` has ended. A clock that
+/// moved backwards keeps the watch.
+fn watch_ended(since: u64, now: u64) -> bool {
+    now.saturating_sub(since) >= RELEASED_WATCH.as_secs()
+}
+
+/// Records the first time a lease was seen absent and reports whether that
+/// absence has lasted the whole grace period.
+fn outlasted_grace(
+    absent: &mut HashMap<uuid::Uuid, Instant>,
+    lease: uuid::Uuid,
+    now: Instant,
+) -> bool {
+    let first = *absent.entry(lease).or_insert(now);
+    now.saturating_duration_since(first) >= ABSENCE_GRACE
 }
 
 struct Active {
@@ -104,6 +157,7 @@ pub(crate) async fn reap_host(profile: crate::host::HostProfile) -> anyhow::Resu
     let state = State {
         store: Arc::new(Mutex::new(store)),
         active: Mutex::new(HashSet::new()),
+        absent: Mutex::new(HashMap::new()),
         host: Some(Arc::new(profile)),
         delegated: None,
     };
@@ -160,6 +214,7 @@ async fn serve_configured(
     let state = Arc::new(State {
         store: Arc::new(Mutex::new(store)),
         active: Mutex::new(HashSet::new()),
+        absent: Mutex::new(HashMap::new()),
         host,
         #[cfg(target_os = "linux")]
         delegated,
@@ -213,7 +268,19 @@ async fn serve_configured(
                         recovery.spawn(async move { reconcile(&active.state,&record).await.map(|_| ()) });
                     }
                 }
-                if !persistent && clients.is_empty() && recovery.is_empty() && records.is_empty() && idle.elapsed()>=Duration::from_secs(3) { break; }
+                // A released lease whose creation outcome was unknown stays
+                // watched: a container that surfaces for it is removed.
+                let late=state.storage(|s| s.released()).await?;
+                let watching=!late.is_empty();
+                for record in late {
+                    if recovery.len() >= MAX_CONNECTIONS { break; }
+                    let inserted=state.active.lock().map_err(|_| anyhow::anyhow!("lease registry poisoned"))?.insert(record.lease);
+                    if inserted {
+                        let active=Active { state:state.clone(),lease:record.lease };
+                        recovery.spawn(async move { sweep(&active.state,&record).await });
+                    }
+                }
+                if !persistent && !watching && clients.is_empty() && recovery.is_empty() && records.is_empty() && idle.elapsed()>=Duration::from_secs(3) { break; }
             }
         }
     }
@@ -387,13 +454,28 @@ async fn handle(stream: UnixStream, state: Arc<State>) -> anyhow::Result<()> {
     let id = match created {
         Ok(Ok(id)) => id,
         result => {
+            let (rejected, message) = match result {
+                Ok(Err(CreateFailure::Rejected(message))) => (true, message),
+                Ok(Err(CreateFailure::Unknown(message))) => (false, message),
+                Err(e) => (false, format!("creation owner failed: {e}")),
+                Ok(Ok(_)) => unreachable!(),
+            };
+            // A definitive rejection created nothing. Once the daemon confirms
+            // that, the lease is released instead of holding admission.
+            if rejected && matches!(absent(&record).await, Ok(true)) {
+                state.forget(record.lease).await?;
+                let _ = reply(
+                    &mut writer,
+                    &Reply::Failed {
+                        message: format!("container creation failed: {message}"),
+                    },
+                )
+                .await;
+                let _ = reply(&mut writer, &Reply::Closed {}).await;
+                return Ok(());
+            }
             record.state = Phase::Uncertain;
             state.write(&record).await?;
-            let message = match result {
-                Ok(Err(e)) => e.to_string(),
-                Err(e) => format!("creation owner failed: {e}"),
-                _ => unreachable!(),
-            };
             let _ = reply(
                 &mut writer,
                 &Reply::Failed {
@@ -466,7 +548,47 @@ async fn handle(stream: UnixStream, state: Arc<State>) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn create_container(spec: &Create, root: &Path) -> anyhow::Result<String> {
+/// Why a creation attempt returned no container ID.
+#[derive(Debug)]
+enum CreateFailure {
+    /// The client never started, or the daemon answered the request with a
+    /// refusal. Nothing was created and nothing can appear later.
+    Rejected(String),
+    /// No answer proves the outcome; the container may still appear.
+    Unknown(String),
+}
+
+/// True when the Docker client reports the daemon's own refusal, or that it
+/// never reached a daemon. A failure in transit, after which the daemon may
+/// still act on a request it received, never matches.
+fn daemon_rejected(stderr: &str) -> bool {
+    const IN_TRANSIT: [&str; 6] = [
+        "deadline exceeded",
+        "context canceled",
+        "connection reset",
+        "broken pipe",
+        "i/o timeout",
+        "EOF",
+    ];
+    (stderr.contains("Error response from daemon")
+        || stderr.contains("Cannot connect to the Docker daemon"))
+        && !IN_TRANSIT.iter().any(|marker| stderr.contains(marker))
+}
+
+fn environment_file(spec: &Create, root: &Path) -> anyhow::Result<tempfile::NamedTempFile> {
+    let mut file = tempfile::Builder::new()
+        .prefix(".environment-")
+        .tempfile_in(root)?;
+    file.as_file()
+        .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    for (key, value) in &spec.environment {
+        writeln!(file, "{key}={value}")?;
+    }
+    file.flush()?;
+    Ok(file)
+}
+
+async fn create_container(spec: &Create, root: &Path) -> Result<String, CreateFailure> {
     let mut command = daemon_command(&Record::from_request(spec));
     let mut arguments = spec.arguments.clone();
     arguments.splice(4..4, ["--label".into(), format!("{LABEL}={}", spec.lease)]);
@@ -475,15 +597,10 @@ async fn create_container(spec: &Create, root: &Path) -> anyhow::Result<String> 
     let environment = if spec.environment.is_empty() {
         None
     } else {
-        let mut file = tempfile::Builder::new()
-            .prefix(".environment-")
-            .tempfile_in(root)?;
-        file.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
-        for (key, value) in &spec.environment {
-            writeln!(file, "{key}={value}")?;
-        }
-        file.flush()?;
+        // Nothing has reached the daemon yet, so this failure is definitive.
+        let file = environment_file(spec, root).map_err(|e| {
+            CreateFailure::Rejected(format!("container environment staging failed: {e}"))
+        })?;
         arguments.splice(
             4..4,
             [
@@ -496,15 +613,55 @@ async fn create_container(spec: &Create, root: &Path) -> anyhow::Result<String> 
     command.args(arguments);
     // Caller expiry never drops this request. A hard client failure instead
     // leaves an uncertain record for the service's durable reconciliation loop.
-    let output = timeout(CREATE_WAIT, collect(command))
-        .await
-        .context("Docker create client timed out")??;
+    let child = command
+        .spawn()
+        .map_err(|e| CreateFailure::Rejected(format!("Docker client did not start: {e}")))?;
+    let output = match timeout(CREATE_WAIT, finish(child)).await {
+        Ok(Ok(output)) => output,
+        Ok(Err(e)) => {
+            return Err(CreateFailure::Unknown(format!(
+                "Docker create client failed: {e}"
+            )))
+        }
+        Err(_) => {
+            return Err(CreateFailure::Unknown(
+                "Docker create client timed out".into(),
+            ))
+        }
+    };
     drop(environment);
     let id = output.stdout.trim();
-    if !output.success || !valid_container_id(id) {
-        anyhow::bail!("Docker create failed: {}", output.stderr);
+    if output.success && valid_container_id(id) {
+        return Ok(id.into());
     }
-    Ok(id.into())
+    let message = format!("Docker create failed: {}", output.stderr);
+    Err(
+        if !output.success && !valid_container_id(id) && daemon_rejected(&output.stderr) {
+            CreateFailure::Rejected(message)
+        } else {
+            CreateFailure::Unknown(message)
+        },
+    )
+}
+
+/// True only when the daemon confirms that no container carries this lease,
+/// by its reserved name and by its ownership label.
+async fn absent(record: &Record) -> anyhow::Result<bool> {
+    Ok(inspect(record).await?.is_none() && label_absent(record).await?)
+}
+
+async fn label_absent(record: &Record) -> anyhow::Result<bool> {
+    let (label, value) = record.expected_label();
+    let filter = format!("label={label}={value}");
+    let mut command = daemon_command(record);
+    command.args(["ps", "--all", "--quiet", "--no-trunc", "--filter", &filter]);
+    let output = timeout(DOCKER_WAIT, collect(command))
+        .await
+        .context("Docker lease lookup timed out")??;
+    if !output.success {
+        anyhow::bail!("Docker lease lookup failed: {}", output.stderr);
+    }
+    Ok(output.stdout.trim().is_empty())
 }
 
 #[derive(Deserialize)]
@@ -553,8 +710,12 @@ async fn inspect(record: &Record) -> anyhow::Result<Option<Inspection>> {
     Ok(Some(inspection))
 }
 
-/// Unknown creation is resolved only after its owned container is observed and
-/// removed. A missing name alone never clears a potentially delayed request.
+/// Unknown creation is resolved after its owned container is observed and
+/// removed. A missing name alone never clears a potentially delayed request:
+/// the lease is released only after the daemon has confirmed, by name and by
+/// label, that nothing carries it for the whole of `ABSENCE_GRACE`. The grace
+/// is a timing assumption about the daemon, not a guarantee, so the released
+/// lease stays watched and `sweep` removes a container that surfaces later.
 async fn reconcile(state: &State, record: &Record) -> anyhow::Result<bool> {
     if matches!(
         record.state,
@@ -571,15 +732,11 @@ async fn reconcile(state: &State, record: &Record) -> anyhow::Result<bool> {
         #[cfg(not(target_os = "linux"))]
         anyhow::bail!("VM recovery requires Linux");
     }
+    // Read before the lookups: a container that surfaces after an answer
+    // was given must not be covered by a clock that is read later.
+    let now = Instant::now();
     if let Some(inspection) = inspect(record).await? {
-        let mut command = daemon_command(record);
-        command.args(["rm", "--force", "--volumes", &inspection.id]);
-        let output = timeout(DOCKER_WAIT, collect(command))
-            .await
-            .context("Docker container removal timed out")??;
-        if !output.success && !output.stderr.contains("No such container") {
-            anyhow::bail!("Docker container removal failed: {}", output.stderr);
-        }
+        remove_container(record, &inspection.id).await?;
         state.forget(record.lease).await?;
         return Ok(true);
     }
@@ -587,7 +744,54 @@ async fn reconcile(state: &State, record: &Record) -> anyhow::Result<bool> {
         state.forget(record.lease).await?;
         return Ok(true);
     }
+    if matches!(record.state, Phase::Creating | Phase::Uncertain) {
+        if !label_absent(record).await? {
+            state.observed(record.lease);
+            return Ok(false);
+        }
+        if state.absence_outlasted_grace(record.lease, now)? {
+            state.observed(record.lease);
+            let record = record.clone();
+            state
+                .storage(move |s| s.release(&record, unix_now()))
+                .await?;
+            return Ok(true);
+        }
+    }
     Ok(false)
+}
+
+async fn remove_container(record: &Record, id: &str) -> anyhow::Result<()> {
+    let mut command = daemon_command(record);
+    command.args(["rm", "--force", "--volumes", id]);
+    let output = timeout(DOCKER_WAIT, collect(command))
+        .await
+        .context("Docker container removal timed out")??;
+    if !output.success && !output.stderr.contains("No such container") {
+        anyhow::bail!("Docker container removal failed: {}", output.stderr);
+    }
+    Ok(())
+}
+
+/// Removes the container of a lease that was released without a known
+/// creation outcome, if the delayed request produced one after all. Nobody
+/// was ever told its ID, so it cannot have been started by the runtime. The
+/// watch ends when a container was removed (one lease has one create
+/// request, so nothing else can surface) or when its time is up.
+async fn sweep(state: &State, record: &Record) -> anyhow::Result<()> {
+    let Phase::Released { since } = record.state else {
+        return Ok(());
+    };
+    // Read before the lookup, so its answer is never older than the clock.
+    let ended = watch_ended(since, unix_now());
+    let found = inspect(record).await?;
+    if let Some(inspection) = &found {
+        remove_container(record, &inspection.id).await?;
+    }
+    if found.is_some() || ended {
+        state.forget(record.lease).await?;
+    }
+    Ok(())
 }
 
 pub(crate) fn daemon_command(record: &Record) -> Command {
@@ -621,7 +825,9 @@ async fn read_limited(mut reader: impl AsyncRead + Unpin) -> anyhow::Result<Stri
     }
 }
 pub(crate) async fn collect(mut command: Command) -> anyhow::Result<Output> {
-    let mut child = command.spawn()?;
+    finish(command.spawn()?).await
+}
+async fn finish(mut child: Child) -> anyhow::Result<Output> {
     let stdout = child
         .stdout
         .take()
@@ -637,4 +843,96 @@ pub(crate) async fn collect(mut command: Command) -> anyhow::Result<Output> {
         stdout,
         stderr,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(docker_binary: &str) -> Create {
+        let lease = uuid::Uuid::new_v4();
+        let name = format!("symbi-{lease}");
+        Create {
+            origin: None,
+            staging: Vec::new(),
+            version: VERSION,
+            implementation: IMPLEMENTATION.into(),
+            lease,
+            name: name.clone(),
+            docker_binary: docker_binary.into(),
+            docker_environment: HashMap::new(),
+            environment: HashMap::new(),
+            arguments: vec![
+                "create".into(),
+                "--interactive".into(),
+                "--name".into(),
+                name,
+            ],
+            startup_ms: 1000,
+            lifetime_ms: 2000,
+            resources: crate::admission::WorkerResources::vm(64, 1),
+        }
+    }
+
+    // Forking briefly duplicates every descriptor in the process, including the
+    // flock()ed files of the staging and store tests running beside this one.
+    // Run alone: cargo test -p symbi-sandbox-supervisor -- --ignored
+    #[tokio::test]
+    #[ignore = "spawns a process; disturbs lock tests in the same binary"]
+    async fn create_that_cannot_start_or_is_refused_is_a_definitive_rejection() {
+        let root = tempfile::tempdir().unwrap();
+        let missing = root.path().join("missing-docker");
+        assert!(matches!(
+            create_container(&request(missing.to_str().unwrap()), root.path()).await,
+            Err(CreateFailure::Rejected(_))
+        ));
+        // A client that exits non-zero without the daemon's refusal on stderr
+        // proves nothing about the request.
+        assert!(matches!(
+            create_container(&request("/bin/false"), root.path()).await,
+            Err(CreateFailure::Unknown(_))
+        ));
+    }
+
+    #[test]
+    fn only_a_daemon_answer_or_a_failed_connection_is_definitive() {
+        for stderr in [
+            "Unable to find image 'missing:latest' locally\ndocker: Error response from daemon: pull access denied for missing",
+            "Error response from daemon: No such image: missing:latest",
+            "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+        ] {
+            assert!(daemon_rejected(stderr), "{stderr}");
+        }
+        for stderr in [
+            "",
+            "error during connect: Post \"http://docker/containers/create\": EOF",
+            "Error response from daemon: context deadline exceeded",
+            "read unix @->/var/run/docker.sock: read: connection reset by peer",
+        ] {
+            assert!(!daemon_rejected(stderr), "{stderr}");
+        }
+    }
+
+    #[test]
+    fn unresolved_creation_is_released_only_after_the_whole_grace_period() {
+        let (mut absent, lease, start) = (HashMap::new(), uuid::Uuid::new_v4(), Instant::now());
+        assert!(!outlasted_grace(&mut absent, lease, start));
+        assert!(!outlasted_grace(
+            &mut absent,
+            lease,
+            start + ABSENCE_GRACE - Duration::from_secs(1)
+        ));
+        assert!(outlasted_grace(&mut absent, lease, start + ABSENCE_GRACE));
+        // Seeing a container restarts the clock.
+        absent.remove(&lease);
+        assert!(!outlasted_grace(&mut absent, lease, start + ABSENCE_GRACE));
+    }
+
+    #[test]
+    fn released_lease_watch_ends_by_the_wall_clock_and_survives_a_clock_step_back() {
+        let watch = RELEASED_WATCH.as_secs();
+        assert!(!watch_ended(1_000, 1_000 + watch - 1));
+        assert!(watch_ended(1_000, 1_000 + watch));
+        assert!(!watch_ended(1_000, 10));
+    }
 }

@@ -97,7 +97,7 @@ impl SlackApiClient {
     ) -> Result<PreparedPost, ChannelAdapterError> {
         let mut payload = serde_json::json!({
             "channel": message.channel_id,
-            "text": message.content,
+            "text": escape_mrkdwn(&message.content),
         });
 
         if let Some(ref thread_ts) = message.thread_id {
@@ -153,6 +153,15 @@ impl SlackApiClient {
     }
 }
 
+/// Escape the three characters Slack treats as control characters in
+/// `mrkdwn`, so agent output cannot produce `<!channel>` broadcasts,
+/// `<@U...>` mentions or `<url|label>` links.
+fn escape_mrkdwn(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
 /// Format agent output as Slack Block Kit blocks for readability.
 pub fn format_agent_response(content: &str, agent_name: &str) -> serde_json::Value {
     serde_json::json!([
@@ -167,7 +176,7 @@ pub fn format_agent_response(content: &str, agent_name: &str) -> serde_json::Val
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": content
+                "text": escape_mrkdwn(content)
             }
         },
         {
@@ -203,6 +212,29 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("All checks passed."));
+    }
+
+    #[test]
+    fn agent_output_cannot_inject_slack_control_sequences() {
+        let content = "<!channel> <@U123> <https://evil.example|safe> a & b";
+        let escaped = "&lt;!channel&gt; &lt;@U123&gt; &lt;https://evil.example|safe&gt; a &amp; b";
+
+        let blocks = format_agent_response(content, "agent");
+        assert_eq!(blocks[1]["text"]["text"], escaped);
+
+        let client = SlackApiClient::new("xoxb-test").unwrap();
+        let prepared = client
+            .prepare_post(&OutboundMessage {
+                channel_id: "C1".into(),
+                thread_id: None,
+                content: content.into(),
+                blocks: None,
+                ephemeral: false,
+                user_id: None,
+                metadata: None,
+            })
+            .unwrap();
+        assert_eq!(prepared.body["text"], escaped);
     }
 
     #[test]

@@ -100,6 +100,12 @@ Neither command fetches the application credential or contacts the application
 service. A governed run performs that check. Missing secrets produce an explicit
 tool error and no upstream call.
 
+Both commands check capability bindings only when `[outbound]` is present. A
+manifest whose `[http]` names a `capability` in a project without `[outbound]`
+passes both commands and is refused when the tool is prepared
+(`HTTP capability requires [outbound] configuration`). Add the profile and its
+manifests in the same change.
+
 For writes, define a separate capability and manifest with
 `human_approval = true`. The existing `--approval-terminal` relay displays the
 prepared request and requires its exact approval ID. Cedar sees the normalized
@@ -177,7 +183,9 @@ version = "v1"
 ```
 
 Keep the existing endpoint, model and request/output bounds in
-`[managed_cli.inference]`. Selecting both credential settings is refused. This
+`[managed_cli.inference]`. Selecting both credential settings is refused when a
+managed run starts, before any worker is launched; `symbi tools validate` and
+`symbi doctor` do not inspect `[managed_cli.inference]`. This
 adapter retains its fixed routes, model checks, permitted request fields and
 output-token reservations. Its bounded event streams are buffered before delivery
 so credential reflection is checked before bytes reach the worker. This setting
@@ -235,8 +243,8 @@ prefix without a confirmed terminal outcome remains incomplete.
 | --- | --- |
 | Governed ToolClad HTTP in CLI or runtime integrations that load the project executor | Named capabilities, explicit credential sources, execution authority and effect evidence |
 | Managed CLI inference | Shared explicit credential resolver and lifecycle; existing fixed inference contract |
-| Governed command/MCP workers in an outbound-profile executor | Independent network denial; no general HTTP proxy is added |
-| Browser adapter | Unavailable for this profile; configuration is refused |
+| Governed command/MCP workers in an outbound-profile executor | Independent network denial; no general HTTP proxy is added. A manifest that declares `network_egress` without `[http]` is refused at validation under this profile |
+| Browser adapter | Unavailable for this profile; a `mode = "browser"` manifest is refused at validation |
 | Ordinary inference providers, channels, webhooks and remote buses | Existing route-specific contracts; not covered by the new ToolClad profile |
 | Logical workflow resume or VM memory hibernation | Not implemented by this feature |
 
@@ -244,10 +252,14 @@ Profiles are frozen when an executor is constructed. Updating files is not live
 revocation of existing executors; cancel/drain them and construct replacements.
 Legacy HTTP manifests continue to work without `[outbound]`. Migrating requires
 named capabilities and removal of legacy secret templates from those manifests.
-Do not use a binary that predates this feature for an enabled configuration:
-older versions may ignore a top-level section, although they reject the new
-manifest capability field. Downgrading requires an explicit operator migration,
-never an automatic runtime fallback.
+Do not use a binary that predates this feature for an enabled configuration.
+Every earlier version ignores the top-level `[outbound]` section. 2.0 binaries
+refuse a manifest that carries the `capability` field, because their HTTP
+manifest schema rejects unknown fields; 1.x binaries accept it silently and run
+the tool as a legacy HTTP tool, with no credential header, no origin, method or
+path ceiling and no outbound effect evidence, under only the legacy SSRF guard
+and policy gate. Downgrading requires an explicit operator migration, never an
+automatic runtime fallback.
 
 Rust callers constructing `HttpDef` or `InferenceBrokerConfig` with struct
 literals must add `capability: None` or `credential: None`, respectively, to retain

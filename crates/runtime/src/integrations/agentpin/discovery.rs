@@ -6,6 +6,7 @@
 use agentpin::types::discovery::DiscoveryDocument;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -32,9 +33,16 @@ struct CachedEntry {
 impl DiscoveryCache {
     /// Create a new discovery cache at the given directory path
     pub fn new(cache_dir: &Path, ttl_secs: u64) -> Result<Self, AgentPinError> {
-        fs::create_dir_all(cache_dir).map_err(|e| AgentPinError::IoError {
-            reason: format!("Failed to create discovery cache directory: {}", e),
-        })?;
+        // Cached documents carry the keys used to verify agents, so other
+        // local users must not be able to read or replace them.
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(cache_dir)
+            .and_then(|()| fs::set_permissions(cache_dir, fs::Permissions::from_mode(0o700)))
+            .map_err(|e| AgentPinError::IoError {
+                reason: format!("Failed to create discovery cache directory: {}", e),
+            })?;
 
         Ok(Self {
             cache_dir: cache_dir.to_path_buf(),
@@ -72,8 +80,14 @@ impl DiscoveryCache {
             .unwrap_or_default()
             .as_secs();
 
-        if now.saturating_sub(entry.cached_at) > self.ttl.as_secs() {
-            // Expired — remove and ignore ENOENT (another thread may have removed it)
+        // A timestamp in the future would never expire; an entry stored under
+        // another entity's name is not this domain's document. Treat both as
+        // stale, the same as an expired entry.
+        if entry.cached_at > now
+            || !entry.document.entity.eq_ignore_ascii_case(domain)
+            || now.saturating_sub(entry.cached_at) > self.ttl.as_secs()
+        {
+            // Stale — remove and ignore ENOENT (another thread may have removed it)
             if let Err(e) = fs::remove_file(&path) {
                 if e.kind() != std::io::ErrorKind::NotFound {
                     tracing::warn!("Failed to remove stale AgentPin cache: {}", e);
@@ -103,9 +117,15 @@ impl DiscoveryCache {
             .write(true)
             .create(true)
             .truncate(true)
+            .mode(0o600)
             .open(&path)
             .map_err(|e| AgentPinError::IoError {
                 reason: format!("Failed to open cache file for writing: {}", e),
+            })?;
+        // `mode` only applies to a newly created file.
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|e| AgentPinError::IoError {
+                reason: format!("Failed to restrict cache file permissions: {}", e),
             })?;
 
         serde_json::to_writer_pretty(&mut file, &entry).map_err(|e| AgentPinError::IoError {
@@ -150,19 +170,12 @@ impl DiscoveryCache {
     }
 
     /// Compute the cache file path for a domain.
-    /// Sanitizes the domain name to produce a safe filename.
+    /// The name is the SHA-256 of the domain: a safe filename that two
+    /// different domains can never share.
     fn cache_file_path(&self, domain: &str) -> PathBuf {
-        let safe_name: String = domain
-            .chars()
-            .map(|c| {
-                if c.is_alphanumeric() || c == '.' || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        self.cache_dir.join(format!("{}.json", safe_name))
+        use sha2::{Digest, Sha256};
+        let name = hex::encode(Sha256::digest(domain.as_bytes()));
+        self.cache_dir.join(format!("{}.json", name))
     }
 }
 
@@ -172,8 +185,12 @@ mod tests {
     use tempfile::TempDir;
 
     fn make_test_discovery() -> DiscoveryDocument {
+        make_discovery_for("test.example.com")
+    }
+
+    fn make_discovery_for(entity: &str) -> DiscoveryDocument {
         agentpin::discovery::build_discovery_document(
-            "test.example.com",
+            entity,
             agentpin::types::discovery::EntityType::Maker,
             vec![],
             vec![],
@@ -251,10 +268,50 @@ mod tests {
     fn test_domain_sanitization() {
         let temp_dir = TempDir::new().unwrap();
         let cache = DiscoveryCache::new(temp_dir.path(), 3600).unwrap();
-        let doc = make_test_discovery();
+        let doc = make_discovery_for("weird/domain:8080");
 
         // Domain with odd chars should not break filesystem
         cache.put("weird/domain:8080", &doc).unwrap();
         assert!(cache.get("weird/domain:8080").is_some());
+    }
+
+    #[test]
+    fn test_cache_rejects_forged_entries_and_stays_private() {
+        let temp_dir = TempDir::new().unwrap();
+        let dir = temp_dir.path().join("cache");
+        let cache = DiscoveryCache::new(&dir, 3600).unwrap();
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        // Names that the old sanitizer collapsed to one file stay distinct.
+        assert_ne!(
+            cache.cache_file_path("a_b.example.com"),
+            cache.cache_file_path("a/b.example.com")
+        );
+
+        cache
+            .put("test.example.com", &make_test_discovery())
+            .unwrap();
+        let path = cache.cache_file_path("test.example.com");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // A document for another entity is not served for this domain.
+        cache
+            .put("other.example.com", &make_test_discovery())
+            .unwrap();
+        assert!(cache.get("other.example.com").is_none());
+
+        // A timestamp in the future never expires, so it is refused.
+        let entry = CachedEntry {
+            document: make_test_discovery(),
+            cached_at: u64::MAX,
+        };
+        serde_json::to_writer(File::create(&path).unwrap(), &entry).unwrap();
+        assert!(cache.get("test.example.com").is_none());
     }
 }

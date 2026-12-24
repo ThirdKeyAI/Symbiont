@@ -145,7 +145,7 @@ async fn app_main() {
                     Arg::new("http-cors-origins")
                         .long("http.cors-origins")
                         .value_name("ORIGINS")
-                        .help("Comma-separated CORS origin allow-list (e.g. 'https://app.example.com,https://staging.example.com' or '*' for permissive)"),
+                        .help("Comma-separated CORS allow-list of explicit origins (e.g. 'https://app.example.com,https://staging.example.com'); the wildcard '*' is rejected"),
                 )
                 .arg(
                     Arg::new("http-audit")
@@ -163,13 +163,13 @@ async fn app_main() {
                     Arg::new("slack-token")
                         .long("slack.token")
                         .value_name("TOKEN")
-                        .help("Slack bot token (xoxb-...) — enables Slack adapter"),
+                        .help("Slack bot token (xoxb-...) — enables Slack adapter (use 'env:VAR' for environment variable)"),
                 )
                 .arg(
                     Arg::new("slack-signing-secret")
                         .long("slack.signing-secret")
                         .value_name("SECRET")
-                        .help("Slack signing secret for webhook signature verification"),
+                        .help("Slack signing secret for webhook signature verification (use 'env:VAR' for environment variable)"),
                 )
                 .arg(
                     Arg::new("slack-port")
@@ -201,7 +201,7 @@ async fn app_main() {
                     Arg::new("teams-client-secret")
                         .long("teams.client-secret")
                         .value_name("SECRET")
-                        .help("Azure AD client secret"),
+                        .help("Azure AD client secret (use 'env:VAR' for environment variable)"),
                 )
                 .arg(
                     Arg::new("teams-bot-id")
@@ -233,13 +233,13 @@ async fn app_main() {
                     Arg::new("mm-token")
                         .long("mm.token")
                         .value_name("TOKEN")
-                        .help("Mattermost bot token"),
+                        .help("Mattermost bot token (use 'env:VAR' for environment variable)"),
                 )
                 .arg(
                     Arg::new("mm-webhook-secret")
                         .long("mm.webhook-secret")
                         .value_name("SECRET")
-                        .help("Mattermost webhook secret for verification"),
+                        .help("Mattermost webhook secret, required with --mm.server-url (use 'env:VAR' for environment variable)"),
                 )
                 .arg(
                     Arg::new("mm-port")

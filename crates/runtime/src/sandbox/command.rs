@@ -382,6 +382,7 @@ impl CommandBoundary {
             "tools",
             "policies",
             ".symbiont",
+            ".symbi",
             ".git",
         ] {
             let path = project.join(name);
@@ -1219,6 +1220,24 @@ mod tests {
         )
         .unwrap();
         assert!(CommandBoundary::load_for_agent(root.path(), &settings)
+            .unwrap_err()
+            .contains("protected project"));
+    }
+
+    #[test]
+    fn local_secret_store_directory_is_a_protected_mount() {
+        let root = tempfile::tempdir().unwrap();
+        let secrets = root.path().join(".symbi");
+        std::fs::create_dir(&secrets).unwrap();
+        std::fs::write(
+            root.path().join("symbiont.toml"),
+            format!(
+                "[sandbox.docker]\nvolumes=['{}:/workspace:ro']",
+                secrets.display()
+            ),
+        )
+        .unwrap();
+        assert!(CommandBoundary::load(root.path())
             .unwrap_err()
             .contains("protected project"));
     }

@@ -26,9 +26,19 @@
 //!
 //! - `0`  — emitted decision (allow/deny). Hook reads stdout to decide.
 //! - `2`  — invalid input or invalid policies (operator error).
-//! - `3`  — built without `cedar` feature; decision falls back to `allow`
-//!   with a clear stderr warning so hooks fail-open rather than blanket-blocking
-//!   when the operator forgot to enable the feature.
+//! - `3`  — built without `cedar` feature; the decision is `deny` because
+//!   nothing can be enforced.
+//!
+//! ## Missing policies
+//!
+//! A missing policies directory, a directory with no `.cedar` files, and a
+//! build without the `cedar` feature all produce `deny`. Operators who want
+//! the permissive behavior for local development must opt in explicitly by
+//! setting `SYMBI_POLICY_ALLOW_MISSING=1`.
+
+/// Environment variable that opts in to `allow` when no policies can be
+/// evaluated (directory absent, no `.cedar` files, or no `cedar` feature).
+const ALLOW_MISSING_ENV: &str = "SYMBI_POLICY_ALLOW_MISSING";
 
 use clap::ArgMatches;
 use serde_json::json;
@@ -94,7 +104,8 @@ fn cmd_evaluate(matches: &ArgMatches) {
         .unwrap_or("unknown");
     let tool_input = event.get("tool_input").cloned().unwrap_or(json!({}));
 
-    let decision = evaluate(tool_name, &tool_input, &policies_dir);
+    let allow_missing = std::env::var(ALLOW_MISSING_ENV).as_deref() == Ok("1");
+    let decision = evaluate(tool_name, &tool_input, &policies_dir, allow_missing);
 
     let out = json!({
         "decision":     decision.verdict,
@@ -113,6 +124,26 @@ fn cmd_evaluate(matches: &ArgMatches) {
         println!("{}", decision.verdict);
         eprintln!("{}", json_text);
     }
+
+    if !cfg!(feature = "cedar") && decision.verdict == "deny" {
+        std::process::exit(3);
+    }
+}
+
+/// Decision used when there is nothing to evaluate against. Deny unless the
+/// operator explicitly opted in to the permissive behavior.
+fn missing_policies_decision(allow_missing: bool, what: String) -> Decision {
+    if allow_missing {
+        Decision {
+            verdict: "allow",
+            reason: format!("{what}; allowing because {ALLOW_MISSING_ENV}=1 is set"),
+        }
+    } else {
+        Decision {
+            verdict: "deny",
+            reason: format!("{what}; denying (set {ALLOW_MISSING_ENV}=1 to allow when no policies can be evaluated)"),
+        }
+    }
 }
 
 struct Decision {
@@ -125,6 +156,7 @@ fn evaluate(
     tool_name: &str,
     tool_input: &serde_json::Value,
     policies_dir: &std::path::Path,
+    allow_missing: bool,
 ) -> Decision {
     use cedar_policy::{
         Authorizer, Context, Decision as CedarDecision, EntityUid, Policy, PolicyId, PolicySet,
@@ -133,13 +165,13 @@ fn evaluate(
     use std::str::FromStr;
 
     if !policies_dir.exists() {
-        return Decision {
-            verdict: "allow",
-            reason: format!(
-                "policies directory '{}' does not exist; allowing by default (operator should create policies)",
+        return missing_policies_decision(
+            allow_missing,
+            format!(
+                "policies directory '{}' does not exist",
                 policies_dir.display()
             ),
-        };
+        );
     }
 
     let mut policy_set = PolicySet::new();
@@ -179,19 +211,43 @@ fn evaluate(
             .unwrap_or("policy");
         match PolicySet::from_str(&source) {
             Ok(set) => {
-                for (idx, p) in set.policies().enumerate() {
+                // `PolicySet::policies()` iterates in an unspecified order.
+                // The parser names policies `policy0`, `policy1`, ... in
+                // source order, so sort on that to keep ids stable.
+                let mut parsed: Vec<&Policy> = set.policies().collect();
+                parsed.sort_by_key(|p| {
+                    let id = p.id().to_string();
+                    let position = id
+                        .strip_prefix("policy")
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .unwrap_or(usize::MAX);
+                    (position, id)
+                });
+                for (idx, p) in parsed.into_iter().enumerate() {
                     let new_id = PolicyId::from_str(&format!("{}_{}", id_base, idx))
                         .unwrap_or_else(|_| p.id().clone());
-                    let renamed = Policy::parse(Some(new_id), p.to_string());
-                    if let Ok(pol) = renamed {
-                        if let Err(e) = policy_set.add(pol) {
+                    let pol = match Policy::parse(Some(new_id), p.to_string()) {
+                        Ok(pol) => pol,
+                        Err(e) => {
                             return Decision {
                                 verdict: "deny",
-                                reason: format!("policy add failed for {}: {}", path.display(), e),
+                                reason: format!(
+                                    "policy {}_{} in {} could not be loaded: {}",
+                                    id_base,
+                                    idx,
+                                    path.display(),
+                                    e
+                                ),
                             };
                         }
-                        loaded_count += 1;
+                    };
+                    if let Err(e) = policy_set.add(pol) {
+                        return Decision {
+                            verdict: "deny",
+                            reason: format!("policy add failed for {}: {}", path.display(), e),
+                        };
                     }
+                    loaded_count += 1;
                 }
             }
             Err(e) => {
@@ -204,13 +260,13 @@ fn evaluate(
     }
 
     if loaded_count == 0 {
-        return Decision {
-            verdict: "allow",
-            reason: format!(
-                "no .cedar policies loaded from '{}'; allowing by default",
+        return missing_policies_decision(
+            allow_missing,
+            format!(
+                "no .cedar policies loaded from '{}'",
                 policies_dir.display()
             ),
-        };
+        );
     }
 
     let principal = match EntityUid::from_str(r#"Symbi::Agent::"claude-code""#) {
@@ -232,6 +288,16 @@ fn evaluate(
             };
         }
     };
+    // A forbid written in the runtime's form (`Action::"tool_call::x"`) can
+    // never match this request. Deny instead of ignoring it.
+    if let Some(reason) =
+        symbi_runtime::reasoning::cedar_gate::forbid_in_other_namespace(&policy_set, &action)
+    {
+        return Decision {
+            verdict: "deny",
+            reason,
+        };
+    }
     let resource = match EntityUid::from_str(r#"Symbi::Resource::"default""#) {
         Ok(u) => u,
         Err(e) => {
@@ -271,6 +337,20 @@ fn evaluate(
         .map(|p| p.to_string())
         .collect();
 
+    // Cedar skips a policy that errors during evaluation. A skipped `forbid`
+    // would let a broad `permit` win, so any evaluation error is a deny.
+    let errors: Vec<String> = response
+        .diagnostics()
+        .errors()
+        .map(|e| e.to_string())
+        .collect();
+    if !errors.is_empty() {
+        return Decision {
+            verdict: "deny",
+            reason: format!("policy evaluation errors: {}", errors.join("; ")),
+        };
+    }
+
     match response.decision() {
         CedarDecision::Allow => Decision {
             verdict: "allow",
@@ -302,19 +382,108 @@ fn evaluate(
     _tool_name: &str,
     _tool_input: &serde_json::Value,
     _policies_dir: &std::path::Path,
+    allow_missing: bool,
 ) -> Decision {
     eprintln!(
-        "warning: symbi was built without the 'cedar' feature; policy evaluation is a no-op (allowing). \
+        "warning: symbi was built without the 'cedar' feature; policies cannot be evaluated. \
          Rebuild with `cargo build --features cedar` to enforce Cedar policies."
     );
-    Decision {
-        verdict: "allow",
-        reason: "cedar feature disabled at build time; allowing".to_string(),
-    }
+    missing_policies_decision(
+        allow_missing,
+        "cedar feature disabled at build time".to_string(),
+    )
 }
 
 #[cfg(feature = "cedar")]
 fn escape_eid(s: &str) -> String {
     // Cedar EID strings live inside double quotes; we escape backslash and quote.
     s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_policies_deny_unless_opted_in() {
+        let denied = missing_policies_decision(false, "no policies".to_string());
+        assert_eq!(denied.verdict, "deny");
+        assert!(denied.reason.contains(ALLOW_MISSING_ENV));
+
+        let allowed = missing_policies_decision(true, "no policies".to_string());
+        assert_eq!(allowed.verdict, "allow");
+    }
+
+    #[cfg(feature = "cedar")]
+    fn write_policy(dir: &std::path::Path, name: &str, source: &str) {
+        std::fs::write(dir.join(name), source).unwrap();
+    }
+
+    #[cfg(feature = "cedar")]
+    #[test]
+    fn absent_directory_denies_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist");
+
+        let denied = evaluate("Bash", &json!({}), &missing, false);
+        assert_eq!(denied.verdict, "deny");
+
+        let allowed = evaluate("Bash", &json!({}), &missing, true);
+        assert_eq!(allowed.verdict, "allow");
+    }
+
+    #[cfg(feature = "cedar")]
+    #[test]
+    fn directory_without_cedar_files_denies_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.txt"), "not a policy").unwrap();
+
+        let denied = evaluate("Bash", &json!({}), dir.path(), false);
+        assert_eq!(denied.verdict, "deny");
+
+        let allowed = evaluate("Bash", &json!({}), dir.path(), true);
+        assert_eq!(allowed.verdict, "allow");
+    }
+
+    #[cfg(feature = "cedar")]
+    #[test]
+    fn erroring_forbid_denies_despite_broad_permit() {
+        let dir = tempfile::tempdir().unwrap();
+        write_policy(
+            dir.path(),
+            "rules.cedar",
+            r#"permit(principal, action, resource);
+forbid(principal, action, resource) when { context.missing_field like "x" };"#,
+        );
+
+        let decision = evaluate("Bash", &json!({"command": "ls"}), dir.path(), false);
+        assert_eq!(decision.verdict, "deny");
+        assert!(
+            decision.reason.contains("policy evaluation errors"),
+            "{}",
+            decision.reason
+        );
+        // Ids follow source order: the forbid is the second policy.
+        assert!(decision.reason.contains("rules_1"), "{}", decision.reason);
+    }
+
+    #[cfg(feature = "cedar")]
+    #[test]
+    fn policy_ids_follow_source_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = String::new();
+        for _ in 0..11 {
+            source.push_str("permit(principal, action, resource) when { false };\n");
+        }
+        source.push_str(
+            r#"forbid(principal, action, resource) when { context.tool_input.command like "rm*" };"#,
+        );
+        write_policy(dir.path(), "rules.cedar", &source);
+
+        for _ in 0..5 {
+            let decision = evaluate("Bash", &json!({"command": "rm -rf /"}), dir.path(), false);
+            assert_eq!(decision.verdict, "deny");
+            assert!(decision.reason.contains("rules_11"), "{}", decision.reason);
+        }
+    }
 }

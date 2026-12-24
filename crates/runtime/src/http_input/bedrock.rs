@@ -223,6 +223,7 @@ pub(crate) async fn converse(
     if !resp.status().is_success() {
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
+        let text = super::llm_client::truncate_error_body(&text);
         return Err(RuntimeError::Internal(format!(
             "bedrock converse error {status}: {text}"
         )));

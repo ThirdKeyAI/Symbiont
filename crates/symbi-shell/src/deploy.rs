@@ -36,9 +36,28 @@ pub struct AgentBundle {
     pub project_dir: PathBuf,
 }
 
+/// Agent names become path components and are interpolated into container,
+/// service and query strings, so they are limited to `[A-Za-z0-9_-]`,
+/// 1-64 characters, not starting with `-`.
+fn validate_agent_name(agent_name: &str) -> Result<()> {
+    let valid = (1..=64).contains(&agent_name.len())
+        && !agent_name.starts_with('-')
+        && agent_name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !valid {
+        return Err(anyhow!(
+            "Invalid agent name '{}': use 1-64 characters from [A-Za-z0-9_-], not starting with '-'.",
+            agent_name
+        ));
+    }
+    Ok(())
+}
+
 impl AgentBundle {
     /// Discover an agent bundle from the project directory.
     pub fn discover(agent_name: &str) -> Result<Self> {
+        validate_agent_name(agent_name)?;
         let cwd = std::env::current_dir()?;
 
         // Look for the agent definition. Prefer canonical `.symbi`, fall back
@@ -218,29 +237,7 @@ pub async fn run_container(
         .status()
         .await;
 
-    let mut cmd = tokio::process::Command::new("docker");
-    cmd.arg("run")
-        .arg("-d") // detached
-        .arg("--name")
-        .arg(&container_name)
-        .arg("-p")
-        .arg(format!("{}:8080", port))
-        .arg("-p")
-        .arg(format!("{}:8081", port + 1));
-
-    // Inject environment variables (secrets)
-    for (key, value) in env_vars {
-        cmd.arg("-e").arg(format!("{}={}", key, value));
-    }
-
-    // Resource limits
-    cmd.arg("--memory").arg("512m");
-    cmd.arg("--cpus").arg("1.0");
-
-    // Restart policy
-    cmd.arg("--restart").arg("unless-stopped");
-
-    cmd.arg(image_name);
+    let mut cmd = docker_run_command(&container_name, image_name, port, env_vars)?;
 
     let output = cmd
         .stdout(Stdio::piped())
@@ -256,6 +253,93 @@ pub async fn run_container(
 
     let container_id = String::from_utf8_lossy(&output.stdout).trim().to_string();
     Ok(container_id)
+}
+
+/// Build the `docker run` invocation for an agent container.
+///
+/// Secret values never go on argv, where any local user can read them from
+/// the process list: each name is passed as `-e KEY` and Docker reads the
+/// value from its own environment.
+fn docker_run_command(
+    container_name: &str,
+    image_name: &str,
+    port: u16,
+    env_vars: &HashMap<String, String>,
+) -> Result<tokio::process::Command> {
+    let mut cmd = tokio::process::Command::new("docker");
+    cmd.arg("run")
+        .arg("-d") // detached
+        .arg("--name")
+        .arg(container_name)
+        .arg("-p")
+        .arg(format!("{}:8080", port))
+        .arg("-p")
+        .arg(format!("{}:8081", port + 1));
+
+    // Inject environment variables (secrets)
+    for (key, value) in env_vars {
+        if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') {
+            return Err(anyhow!(
+                "Invalid container environment variable name or value"
+            ));
+        }
+        // These would reconfigure the Docker client itself once placed in
+        // its environment.
+        if matches!(key.as_str(), "PATH" | "HOME")
+            || key.starts_with("DOCKER_")
+            || key.starts_with("LD_")
+        {
+            return Err(anyhow!(
+                "Secret name '{}' is reserved by the Docker client; rename it",
+                key
+            ));
+        }
+        cmd.arg("-e").arg(key).env(key, value);
+    }
+
+    // Resource limits
+    cmd.arg("--memory").arg("512m");
+    cmd.arg("--cpus").arg("1.0");
+
+    // Restart policy
+    cmd.arg("--restart").arg("unless-stopped");
+
+    cmd.arg(image_name);
+    Ok(cmd)
+}
+
+/// Run a command with `input` on its standard input, so a secret reaches the
+/// child without appearing on its argv.
+async fn output_with_stdin(
+    mut cmd: tokio::process::Command,
+    input: &[u8],
+) -> Result<std::process::Output> {
+    use tokio::io::AsyncWriteExt;
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // A child that exits early closes the pipe; its status reports why.
+        let _ = stdin.write_all(input).await;
+        let _ = stdin.shutdown().await;
+    }
+    Ok(child.wait_with_output().await?)
+}
+
+/// AWS region names are lowercase letters, digits and hyphens. The region is
+/// placed in registry hostnames and command arguments.
+fn validate_region(region: &str) -> Result<()> {
+    if region.is_empty()
+        || region.len() > 64
+        || !region
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err(anyhow!("Invalid AWS region '{}'", region.escape_default()));
+    }
+    Ok(())
 }
 
 /// List running symbi agent containers.
@@ -886,6 +970,10 @@ pub async fn push_to_ecr(
     region: &str,
     agent_name: &str,
 ) -> Result<String> {
+    validate_region(region)?;
+    if account_id.is_empty() || !account_id.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(anyhow!("Invalid AWS account id"));
+    }
     let repo_name = format!("symbiont/{}", agent_name);
     ensure_ecr_repository(region, &repo_name).await?;
 
@@ -894,16 +982,21 @@ pub async fn push_to_ecr(
 
     // Log in to ECR
     tracing::info!("Authenticating to ECR");
-    let login_cmd = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(format!(
-            "aws ecr get-login-password --region {} | docker login --username AWS --password-stdin {}",
-            region, registry
-        ))
+    // No shell: each program gets literal arguments, and the registry
+    // password moves between them over a pipe.
+    let password = tokio::process::Command::new("aws")
+        .args(["ecr", "get-login-password", "--region", region])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
         .await?;
+    if !password.status.success() {
+        let stderr = String::from_utf8_lossy(&password.stderr);
+        return Err(anyhow!("ECR login failed:\n{}", stderr));
+    }
+    let mut login = tokio::process::Command::new("docker");
+    login.args(["login", "--username", "AWS", "--password-stdin", &registry]);
+    let login_cmd = output_with_stdin(login, &password.stdout).await?;
 
     if !login_cmd.status.success() {
         let stderr = String::from_utf8_lossy(&login_cmd.stderr);
@@ -944,6 +1037,9 @@ pub async fn push_to_ecr(
     Ok(remote_uri)
 }
 
+/// Tells the AWS CLI to read a parameter value from standard input.
+const SECRET_FROM_STDIN: &str = "file:///dev/stdin";
+
 /// Upload secrets to AWS Secrets Manager (create or update).
 /// Returns a list of (env_var_name, secret_arn) tuples.
 async fn upload_secrets_to_aws(
@@ -952,26 +1048,25 @@ async fn upload_secrets_to_aws(
     secrets: &HashMap<String, String>,
 ) -> Result<Vec<(String, String)>> {
     let mut mappings = Vec::new();
+    validate_region(region)?;
 
     for (key, value) in secrets {
         let secret_name = format!("symbiont/{}/{}", agent_name, key);
 
-        // Try to update; if it fails because it doesn't exist, create it
-        let update = tokio::process::Command::new("aws")
-            .args([
-                "secretsmanager",
-                "put-secret-value",
-                "--secret-id",
-                &secret_name,
-                "--secret-string",
-                value,
-                "--region",
-                region,
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await?;
+        // Try to update; if it fails because it doesn't exist, create it.
+        // The value is read from standard input, never from argv.
+        let mut update = tokio::process::Command::new("aws");
+        update.args([
+            "secretsmanager",
+            "put-secret-value",
+            "--secret-id",
+            &secret_name,
+            "--secret-string",
+            SECRET_FROM_STDIN,
+            "--region",
+            region,
+        ]);
+        let update = output_with_stdin(update, value.as_bytes()).await?.status;
 
         let arn = if update.success() {
             // Get the ARN
@@ -995,25 +1090,22 @@ async fn upload_secrets_to_aws(
             String::from_utf8_lossy(&describe.stdout).trim().to_string()
         } else {
             // Create
-            let create = tokio::process::Command::new("aws")
-                .args([
-                    "secretsmanager",
-                    "create-secret",
-                    "--name",
-                    &secret_name,
-                    "--secret-string",
-                    value,
-                    "--region",
-                    region,
-                    "--query",
-                    "ARN",
-                    "--output",
-                    "text",
-                ])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .output()
-                .await?;
+            let mut create = tokio::process::Command::new("aws");
+            create.args([
+                "secretsmanager",
+                "create-secret",
+                "--name",
+                &secret_name,
+                "--secret-string",
+                SECRET_FROM_STDIN,
+                "--region",
+                region,
+                "--query",
+                "ARN",
+                "--output",
+                "text",
+            ]);
+            let create = output_with_stdin(create, value.as_bytes()).await?;
 
             if !create.status.success() {
                 let stderr = String::from_utf8_lossy(&create.stderr);
@@ -1244,6 +1336,7 @@ pub async fn list_aws_services(region: &str) -> Result<Vec<(String, String)>> {
 
 /// Delete an App Runner service.
 pub async fn delete_aws_service(agent_name: &str, region: &str) -> Result<()> {
+    validate_agent_name(agent_name)?;
     let service_name = format!("symbiont-{}", agent_name);
 
     // Find the ARN
@@ -1309,6 +1402,68 @@ mod tests {
         assert!(dockerfile.contains("COPY symbiont.toml"));
         assert!(dockerfile.contains("COPY agents/"));
         assert!(dockerfile.contains("COPY policies/"));
+    }
+
+    #[test]
+    fn discover_rejects_unsafe_agent_names() {
+        let too_long = "a".repeat(65);
+        for name in [
+            "",
+            "-rf",
+            "../../etc/passwd",
+            "a/b",
+            "x'] | [0",
+            "a b",
+            "a.b",
+            too_long.as_str(),
+        ] {
+            let err = match AgentBundle::discover(name) {
+                Ok(_) => panic!("accepted {name:?}"),
+                Err(err) => err.to_string(),
+            };
+            assert!(err.contains("Invalid agent name"), "{name:?} -> {err}");
+        }
+        for name in ["monitor", "my_agent-2", "a".repeat(64).as_str()] {
+            assert!(validate_agent_name(name).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn docker_run_keeps_secret_values_off_argv() {
+        let env = HashMap::from([("API_KEY".to_string(), "s3cr3t-value".to_string())]);
+        let cmd = docker_run_command("symbi-monitor", "symbi-agent-monitor", 8080, &env).unwrap();
+        let command = cmd.as_std();
+        let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy()).collect();
+        assert!(args.windows(2).any(|w| w[0] == "-e" && w[1] == "API_KEY"));
+        assert!(!args.iter().any(|a| a.contains("s3cr3t-value")));
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "API_KEY"
+                && value.is_some_and(|value| value == "s3cr3t-value")));
+        for key in ["PATH", "DOCKER_HOST", "LD_PRELOAD", "A=B", ""] {
+            let env = HashMap::from([(key.to_string(), "x".to_string())]);
+            assert!(docker_run_command("c", "i", 8080, &env).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn region_is_limited_to_its_charset() {
+        for region in ["us-east-1", "eu-central-2"] {
+            assert!(validate_region(region).is_ok());
+        }
+        for region in ["", "us-east-1; id", "$(id)", "us east", "US-EAST-1", "a|b"] {
+            assert!(validate_region(region).is_err(), "{region:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn secret_input_reaches_the_child_on_stdin() {
+        let output = output_with_stdin(tokio::process::Command::new("cat"), b"s3cr3t-value")
+            .await
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"s3cr3t-value");
     }
 
     #[test]

@@ -254,27 +254,34 @@ impl HttpApiServer {
         self
     }
 
+    /// Load the configured API key store.
+    ///
+    /// Fails when a configured keys file exists but cannot be loaded
+    /// (unreadable, insecure permissions, malformed). Continuing would
+    /// silently downgrade authentication to the legacy `SYMBIONT_API_TOKEN`.
+    fn load_api_key_store(&mut self) -> Result<(), RuntimeError> {
+        if let Some(ref keys_path) = self.config.api_keys_file {
+            let store = super::api_keys::ApiKeyStore::load_from_file(keys_path).map_err(|e| {
+                RuntimeError::Configuration(crate::types::ConfigError::Invalid(format!(
+                    "Failed to load API key store from {}: {}",
+                    keys_path.display(),
+                    e
+                )))
+            })?;
+            tracing::info!("Loaded API key store from {}", keys_path.display());
+            self.api_key_store = Some(Arc::new(store));
+        }
+        Ok(())
+    }
+
     /// Start the HTTP API server
     pub async fn start(&mut self) -> Result<(), RuntimeError> {
         // Initialize trusted proxy configuration from SYMBIONT_TRUSTED_PROXIES
         super::middleware::init_trusted_proxies();
 
-        // Load API key store if configured
-        if let Some(ref keys_path) = self.config.api_keys_file {
-            match super::api_keys::ApiKeyStore::load_from_file(keys_path) {
-                Ok(store) => {
-                    tracing::info!("Loaded API key store from {}", keys_path.display());
-                    self.api_key_store = Some(Arc::new(store));
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        "Failed to load API key store from {}: {} — falling back to legacy auth",
-                        keys_path.display(),
-                        e
-                    );
-                }
-            }
-        }
+        // Load API key store if configured. A keys file that cannot be
+        // loaded aborts startup.
+        self.load_api_key_store()?;
 
         let app = self.create_router();
 
@@ -297,7 +304,8 @@ impl HttpApiServer {
 
         // Warn about authentication configuration
         let has_key_store = self.api_key_store.as_ref().is_some_and(|s| s.has_records());
-        let has_env_token = std::env::var("SYMBIONT_API_TOKEN").is_ok();
+        // An empty SYMBIONT_API_TOKEN is not a usable credential.
+        let has_env_token = super::middleware::legacy_api_token().is_some();
 
         if has_key_store && has_env_token {
             tracing::warn!(
@@ -693,5 +701,43 @@ async fn readiness_check(
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
+#[cfg(all(test, feature = "http-api"))]
+mod tests {
+    use super::*;
+
+    fn server_with_keys_file(path: std::path::PathBuf) -> HttpApiServer {
+        HttpApiServer::new(HttpApiConfig {
+            api_keys_file: Some(path),
+            ..HttpApiConfig::default()
+        })
+    }
+
+    #[test]
+    fn unloadable_api_keys_file_fails_startup_instead_of_falling_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("api_keys.json");
+        std::fs::write(&path, b"{ this is not valid json").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let mut server = server_with_keys_file(path);
+        assert!(matches!(
+            server.load_api_key_store(),
+            Err(RuntimeError::Configuration(_))
+        ));
+        assert!(server.api_key_store.is_none());
+    }
+
+    #[test]
+    fn no_configured_api_keys_file_is_not_an_error() {
+        let mut server = HttpApiServer::new(HttpApiConfig::default());
+        assert!(server.load_api_key_store().is_ok());
+        assert!(server.api_key_store.is_none());
     }
 }

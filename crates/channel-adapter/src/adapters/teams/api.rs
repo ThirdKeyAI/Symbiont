@@ -252,7 +252,7 @@ fn prepare_reply(
     )?;
     let reply = ReplyActivity {
         activity_type: "message".into(),
-        text: message.content.clone(),
+        text: neutralize_links(&message.content),
         attachments: message.blocks.as_ref().map(|card| {
             vec![Attachment {
                 content_type: "application/vnd.microsoft.card.adaptive".into(),
@@ -261,6 +261,13 @@ fn prepare_reply(
         }),
     };
     Ok(PreparedPost::new(url, serde_json::json!(reply)))
+}
+
+/// Break markdown link syntax in agent output. A TextBlock renders
+/// `[label](url)` as a link whose visible text hides its destination; a
+/// zero-width space between `]` and `(` leaves the text readable but unlinked.
+fn neutralize_links(text: &str) -> String {
+    text.replace("](", "]\u{200b}(")
 }
 
 /// Format agent output as a Teams Adaptive Card.
@@ -278,7 +285,7 @@ pub fn format_agent_response(content: &str, agent_name: &str) -> serde_json::Val
             },
             {
                 "type": "TextBlock",
-                "text": content,
+                "text": neutralize_links(content),
                 "wrap": true
             },
             {
@@ -295,6 +302,14 @@ pub fn format_agent_response(content: &str, agent_name: &str) -> serde_json::Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn agent_output_cannot_render_disguised_links() {
+        let card = format_agent_response("see [your bank](https://evil.example)", "agent");
+        let text = card["body"][1]["text"].as_str().unwrap();
+        assert!(!text.contains("]("));
+        assert!(text.contains("your bank"));
+    }
 
     #[test]
     fn empty_tenant_id_rejected() {

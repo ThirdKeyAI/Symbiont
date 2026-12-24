@@ -232,9 +232,12 @@ impl DefaultDeliveryRouter {
             Utc::now().to_rfc3339(),
             serde_json::to_string(payload).unwrap_or_else(|_| payload.to_string())
         );
+        // The directory is checked above; O_NOFOLLOW keeps the file name
+        // itself from being a symlink that leads out of it.
         match tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
+            .custom_flags(libc::O_NOFOLLOW)
             .open(&resolved)
             .await
         {
@@ -279,9 +282,17 @@ impl DefaultDeliveryRouter {
         retry_count: u32,
         timeout_secs: u64,
     ) -> DeliveryReceipt {
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(timeout_secs))
-            .build();
+        if let Err(reason) = check_outbound_url(url) {
+            return DeliveryReceipt {
+                channel_description: format!("webhook:{}", url),
+                delivered_at: Utc::now(),
+                success: false,
+                status_code: None,
+                error: Some(format!("rejected: {}", reason)),
+            };
+        }
+        let client =
+            crate::net_guard::build_ssrf_safe_client(std::time::Duration::from_secs(timeout_secs));
 
         let client = match client {
             Ok(c) => c,
@@ -361,21 +372,28 @@ impl DefaultDeliveryRouter {
             slack_payload["channel"] = serde_json::Value::String(ch.to_string());
         }
 
-        let client = match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(15))
-            .build()
-        {
-            Ok(c) => c,
-            Err(e) => {
-                return DeliveryReceipt {
-                    channel_description: "slack".to_string(),
-                    delivered_at: Utc::now(),
-                    success: false,
-                    status_code: None,
-                    error: Some(e.to_string()),
-                };
-            }
-        };
+        if let Err(reason) = check_outbound_url(webhook_url) {
+            return DeliveryReceipt {
+                channel_description: "slack".to_string(),
+                delivered_at: Utc::now(),
+                success: false,
+                status_code: None,
+                error: Some(format!("rejected: {}", reason)),
+            };
+        }
+        let client =
+            match crate::net_guard::build_ssrf_safe_client(std::time::Duration::from_secs(15)) {
+                Ok(c) => c,
+                Err(e) => {
+                    return DeliveryReceipt {
+                        channel_description: "slack".to_string(),
+                        delivered_at: Utc::now(),
+                        success: false,
+                        status_code: None,
+                        error: Some(e.to_string()),
+                    };
+                }
+            };
 
         match client.post(webhook_url).json(&slack_payload).send().await {
             Ok(resp) => {
@@ -528,9 +546,71 @@ impl DeliveryRouter for DefaultDeliveryRouter {
     }
 }
 
+/// Delivery targets come from job definitions, so they are held to public
+/// `https` endpoints: job output must not be posted in the clear or to
+/// loopback, private, or metadata addresses.
+fn check_outbound_url(url: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(url).map_err(|e| format!("invalid URL: {}", e))?;
+    if parsed.scheme() != "https" {
+        return Err("delivery URL must use https".to_string());
+    }
+    crate::net_guard::reject_ssrf_url(url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn webhook_delivery_refuses_plaintext_and_internal_targets() {
+        let router = DefaultDeliveryRouter::new();
+        for url in [
+            "http://example.com/hook",
+            "https://127.0.0.1/hook",
+            "https://169.254.169.254/latest/meta-data",
+            "https://10.0.0.8/hook",
+        ] {
+            let config = DeliveryConfig {
+                channels: vec![DeliveryChannel::Webhook {
+                    url: url.to_string(),
+                    method: "POST".to_string(),
+                    headers: HashMap::new(),
+                    retry_count: 0,
+                    timeout_secs: 1,
+                }],
+                fail_fast: false,
+            };
+            let result = router.deliver(&serde_json::json!({}), &config).await;
+            let receipt = &result.receipts[0];
+            assert!(!receipt.success, "{url}");
+            assert!(
+                receipt.error.as_deref().unwrap().starts_with("rejected:"),
+                "{url}"
+            );
+        }
+        assert!(check_outbound_url("https://example.com/hook").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn log_file_delivery_does_not_follow_a_symlinked_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let target = outside.path().join("target.log");
+        std::fs::write(&target, b"").unwrap();
+        std::os::unix::fs::symlink(&target, dir.path().join("link.log")).unwrap();
+
+        let router = DefaultDeliveryRouter::new().with_log_base_dir(dir.path());
+        let config = DeliveryConfig {
+            channels: vec![DeliveryChannel::LogFile {
+                path: "link.log".to_string(),
+            }],
+            fail_fast: false,
+        };
+        let result = router.deliver(&serde_json::json!({"x": 1}), &config).await;
+        assert!(!result.receipts[0].success);
+        assert!(std::fs::read(&target).unwrap().is_empty());
+    }
 
     #[tokio::test]
     async fn stdout_delivery_succeeds() {

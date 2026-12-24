@@ -569,6 +569,8 @@ fn path_normalization_and_mapped_capabilities_precede_authorization() {
         "a\\b",
         ".git/config",
         ".symbiont/governed/key",
+        ".symbi/master.key",
+        "folder/.symbi/secrets.enc",
         "a\0b",
         ".",
     ] {

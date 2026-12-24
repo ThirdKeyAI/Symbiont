@@ -6,6 +6,16 @@
 #[cfg(feature = "http-input")]
 use crate::types::RuntimeError;
 
+/// Longest upstream error body, in characters, carried into an error message.
+#[cfg(feature = "http-input")]
+const MAX_ERROR_BODY_CHARS: usize = 400;
+
+/// Bound an upstream error body before it is put into an error message.
+#[cfg(feature = "http-input")]
+pub(crate) fn truncate_error_body(body: &str) -> String {
+    body.chars().take(MAX_ERROR_BODY_CHARS).collect()
+}
+
 /// Supported LLM providers
 #[cfg(feature = "http-input")]
 #[derive(Debug, Clone)]
@@ -119,8 +129,9 @@ impl LlmClient {
     ///
     /// Returns `None` if no API key is found.
     pub fn from_env() -> Option<Self> {
-        // LLM providers legitimately redirect (e.g. `/v1` → `/v1/`), so keep
-        // redirect following within reason. DNS is deliberately NOT routed
+        // Redirects are not followed: the Anthropic key travels in the custom
+        // `x-api-key` header, which is not stripped when a redirect leaves
+        // the configured host. DNS is deliberately NOT routed
         // through the SSRF-safe resolver here: that resolver refuses any
         // hostname resolving to a non-public IP, which would make
         // `OPENAI_BASE_URL=http://localhost:11434/v1` — a local model, the
@@ -128,7 +139,7 @@ impl LlmClient {
         // See `net_guard::customise_operator_client`.
         let client =
             crate::net_guard::customise_operator_client(std::time::Duration::from_secs(120), |b| {
-                b.redirect(reqwest::redirect::Policy::limited(2))
+                b.redirect(reqwest::redirect::Policy::none())
             })
             .ok()?;
 
@@ -274,7 +285,7 @@ impl LlmClient {
     ) -> Option<Self> {
         let client =
             crate::net_guard::customise_operator_client(std::time::Duration::from_secs(120), |b| {
-                b.redirect(reqwest::redirect::Policy::limited(2))
+                b.redirect(reqwest::redirect::Policy::none())
             })
             .ok()?;
 
@@ -674,7 +685,8 @@ impl LlmClient {
                 .unwrap_or_else(|_| "Unknown error".to_string());
             return Err(RuntimeError::Internal(format!(
                 "LLM API error ({}): {}",
-                status, error_text
+                status,
+                truncate_error_body(&error_text)
             )));
         }
 
@@ -795,7 +807,8 @@ impl LlmClient {
                 .unwrap_or_else(|_| "Unknown error".to_string());
             return Err(RuntimeError::Internal(format!(
                 "Anthropic API error ({}): {}",
-                status, error_text
+                status,
+                truncate_error_body(&error_text)
             )));
         }
 
@@ -862,7 +875,8 @@ impl LlmClient {
                 .unwrap_or_else(|_| "Unknown error".to_string());
             return Err(RuntimeError::Internal(format!(
                 "LLM API error ({}): {}",
-                status, error_text
+                status,
+                truncate_error_body(&error_text)
             )));
         }
 
@@ -928,7 +942,8 @@ impl LlmClient {
                 .unwrap_or_else(|_| "Unknown error".to_string());
             return Err(RuntimeError::Internal(format!(
                 "Anthropic API error ({}): {}",
-                status, error_text
+                status,
+                truncate_error_body(&error_text)
             )));
         }
 
@@ -1000,6 +1015,13 @@ mod tests {
         let mut body = request();
         adapt_openai_body(&mut body, "gpt-4.1");
         assert_eq!(body, request());
+    }
+
+    #[test]
+    fn upstream_error_bodies_are_truncated() {
+        assert_eq!(truncate_error_body("short"), "short");
+        let long = "\u{e9}".repeat(10_000);
+        assert_eq!(truncate_error_body(&long).chars().count(), 400);
     }
 
     fn env_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -1079,6 +1101,52 @@ mod tests {
 
         std::env::remove_var("OPENAI_API_KEY");
         std::env::remove_var("OPENAI_BASE_URL");
+    }
+
+    /// A redirect would replay the credential headers to wherever the
+    /// response points, so the client must stop at the first response.
+    #[serial]
+    #[test]
+    fn redirects_are_not_followed() {
+        let _g = env_lock();
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().unwrap().port();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for stream in listener.incoming().take(2) {
+                let Ok(mut s) = stream else { continue };
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                hits_srv.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{port}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+
+        std::env::remove_var("OPENROUTER_API_KEY");
+        std::env::remove_var("ANTHROPIC_API_KEY");
+        std::env::set_var("OPENAI_API_KEY", "test-key");
+        std::env::set_var("OPENAI_BASE_URL", format!("http://127.0.0.1:{port}/v1"));
+        let client = LlmClient::from_env().expect("provider must be configured");
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let res = rt.block_on(client.chat_completion("you are a test", "hi"));
+
+        std::env::remove_var("OPENAI_API_KEY");
+        std::env::remove_var("OPENAI_BASE_URL");
+
+        assert!(res.is_err(), "a redirect response is an error: {res:?}");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

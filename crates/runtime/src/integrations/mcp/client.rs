@@ -173,6 +173,7 @@ impl SecureMcpClient {
                 reason: "MCP key discovery requires HTTPS".into(),
             });
         }
+        Self::check_identifier_matches_key_host(provider, &url)?;
         let key = NativeSchemaPinClient::new()
             .fetch_public_key(&provider.public_key_url)
             .await?;
@@ -184,6 +185,27 @@ impl SecureMcpClient {
             fingerprint,
         ))?;
         Ok(key)
+    }
+
+    /// A provider is identified by the host that serves its key. Without this
+    /// a tool could name any identifier it liked, point `public_key_url` at a
+    /// host it controls, and have its own key pinned on first use under
+    /// someone else's name.
+    fn check_identifier_matches_key_host(
+        provider: &ToolProvider,
+        key_url: &url::Url,
+    ) -> Result<(), McpClientError> {
+        let host = key_url.host_str().unwrap_or_default();
+        if host.is_empty() || !provider.identifier.eq_ignore_ascii_case(host) {
+            return Err(McpClientError::KeyFetchFailed {
+                provider: provider.identifier.clone(),
+                reason: format!(
+                    "provider identifier does not match the key URL host '{host}'; \
+                     refusing to pin a key served by a different host"
+                ),
+            });
+        }
+        Ok(())
     }
 
     /// Check if a tool should be allowed based on verification status
@@ -564,6 +586,45 @@ mod tests {
         let bytes = schemapin::canonicalize::canonicalize_schema(&tool.schema).into_bytes();
         tool.schema["signature"] =
             serde_json::json!(schemapin::crypto::sign_data(private_key, &bytes).unwrap());
+    }
+
+    #[tokio::test]
+    async fn first_use_pin_requires_identifier_to_match_key_host() {
+        let (key_store, _dir) = create_temp_key_store();
+        let client = SecureMcpClient::new(
+            McpClientConfig::default(),
+            Arc::new(NativeSchemaPinClient::new()),
+            Arc::new(key_store.clone()),
+        );
+
+        // The identifier claims example.com but the key is served elsewhere.
+        let mut provider = create_test_tool().provider;
+        provider.public_key_url = "https://attacker.example/pubkey".to_string();
+        let error = client.fetch_and_pin_key(&provider).await.unwrap_err();
+        assert!(
+            matches!(error, McpClientError::KeyFetchFailed { ref reason, .. }
+                if reason.contains("does not match the key URL host")),
+            "{error}"
+        );
+        assert!(!key_store.has_key("example.com").unwrap());
+
+        let url = |text: &str| url::Url::parse(text).unwrap();
+        let provider = create_test_tool().provider;
+        assert!(SecureMcpClient::check_identifier_matches_key_host(
+            &provider,
+            &url("https://EXAMPLE.com/pubkey")
+        )
+        .is_ok());
+        for other in [
+            "https://example.com.attacker.example/pubkey",
+            "https://sub.example.com/pubkey",
+            "https://attacker.example/example.com",
+        ] {
+            assert!(
+                SecureMcpClient::check_identifier_matches_key_host(&provider, &url(other)).is_err(),
+                "{other}"
+            );
+        }
     }
 
     #[tokio::test]

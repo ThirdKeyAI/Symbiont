@@ -155,7 +155,9 @@ mod linux {
             resolve(path, &HashMap::new())?;
         }
         anyhow::ensure!(
-            !path.split('/').any(|p| matches!(p, ".git" | ".symbiont")),
+            !path
+                .split('/')
+                .any(|p| matches!(p, ".git" | ".symbiont" | ".symbi")),
             "source control directories are unavailable"
         );
         Ok(())
@@ -217,7 +219,7 @@ mod linux {
             "max_entries":MAX_ENTRIES,"max_files":MAX_FILES,"max_depth":32,
             "max_path_bytes":MAX_PATH_BYTES,"max_file_bytes":MAX_FILE_BYTES,
             "max_scan_bytes":MAX_SCAN_BYTES,"max_matches":MAX_MATCHES,
-            "excluded_directories":[".git",".symbiont"], "working_dir":working_dir});
+            "excluded_directories":[".git",".symbiont",".symbi"], "working_dir":working_dir});
         let result = if operation == SourceOperation::ReadFile {
             let path = args.get("path").context("missing source path")?;
             anyhow::ensure!(path != ".", "source read requires a file path");
@@ -362,7 +364,7 @@ mod linux {
                         self.truncated = true;
                         continue;
                     };
-                    if matches!(name, ".git" | ".symbiont") {
+                    if matches!(name, ".git" | ".symbiont" | ".symbi") {
                         self.skipped += 1;
                         continue;
                     }
@@ -552,7 +554,7 @@ mod tests {
         fs::write(root.path().join("source/a"), "input").unwrap();
         symlink(root.path().join("kernel"), root.path().join("source/link")).unwrap();
         fs::hard_link(root.path().join("kernel"), root.path().join("source/hard")).unwrap();
-        for path in ["../kernel", "link", "hard", ".symbiont/key"] {
+        for path in ["../kernel", "link", "hard", ".symbiont/key", ".symbi/key"] {
             assert!(plan(&b, SourceOperation::ReadFile, json!({"path":path})).is_err());
         }
         let overlay = root.path().join("overlay");

@@ -3,6 +3,7 @@ import { customElement, property, state } from 'lit/decorators.js';
 import { unsafeHTML } from 'lit/directives/unsafe-html.js';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import { MARKDOWN_SANITIZE_CONFIG } from './markdown-sanitize.js';
 
 export interface ToolTrace {
   call_id: string;
@@ -253,9 +254,10 @@ export class ChatMessage extends LitElement {
     // Chat content is agent/coordinator/tool output — untrusted. `marked` does
     // NOT sanitize, and the result is fed to `unsafeHTML`, so sanitize the
     // generated HTML (strips <script>, on* handlers, javascript: URIs, etc.)
-    // before it reaches the DOM.
+    // before it reaches the DOM. Only markdown-appropriate elements are
+    // allowed; forms, inputs, buttons, styles and iframes are removed.
     const rawHtml = marked.parse(text, { async: false }) as string;
-    return DOMPurify.sanitize(rawHtml);
+    return DOMPurify.sanitize(rawHtml, MARKDOWN_SANITIZE_CONFIG);
   }
 
   render() {

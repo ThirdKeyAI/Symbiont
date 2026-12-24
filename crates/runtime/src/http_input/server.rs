@@ -176,14 +176,13 @@ impl HttpInputServer {
             );
         }
 
-        // Resolve auth header if it's a secret reference
+        // Resolve auth header if it's a secret reference. A reference that
+        // cannot be resolved fails startup instead of becoming the credential.
         if let Some(auth_header) = &config.auth_header {
-            if let Some(secret_store) = &self.secret_store {
-                let resolved = resolve_secret_reference(secret_store.as_ref(), auth_header).await?;
-                *self.resolved_auth_header.write().await = Some(resolved);
-            } else {
-                *self.resolved_auth_header.write().await = Some(auth_header.clone());
-            }
+            let resolved =
+                resolve_configured_secret(self.secret_store.as_deref(), auth_header, "auth_header")
+                    .await?;
+            *self.resolved_auth_header.write().await = Some(resolved);
         }
 
         // Load JWT public key if configured (fail fast on invalid key)
@@ -281,20 +280,14 @@ impl HttpInputServer {
                     "slack" => super::webhook_verify::WebhookProvider::Slack,
                     _ => super::webhook_verify::WebhookProvider::Custom,
                 };
-                let secret_value = if let Some(ref store) = self.secret_store {
-                    match resolve_secret_reference(store.as_ref(), &verify_config.secret).await {
-                        Ok(resolved) => resolved,
-                        Err(e) => {
-                            tracing::warn!(
-                                "Failed to resolve webhook secret reference: {}. Using literal value.",
-                                e
-                            );
-                            verify_config.secret.clone()
-                        }
-                    }
-                } else {
-                    verify_config.secret.clone()
-                };
+                // Never fall back to the literal reference string: it is
+                // public knowledge and would make signatures forgeable.
+                let secret_value = resolve_configured_secret(
+                    self.secret_store.as_deref(),
+                    &verify_config.secret,
+                    "webhook_verify.secret",
+                )
+                .await?;
                 Some(Arc::from(provider.verifier(secret_value.as_bytes())))
             } else {
                 None
@@ -1117,19 +1110,42 @@ fn format_error_response(
     Ok((status, Json(error_body)).into_response())
 }
 
-/// Resolve a secret reference (vault://, file://, etc.) to its actual value
+/// Extract the secret-store key from a secret reference.
+///
+/// Recognized forms are `vault://<key>`, `file://<key>` and
+/// `secret://<key>`. For `secret://` a leading `vault/` or `file/` segment is
+/// a backend hint and is not part of the key, so
+/// `secret://vault/github-webhook-secret` names the key
+/// `github-webhook-secret`. Returns `None` when the value is a literal.
+#[cfg(feature = "http-input")]
+fn secret_reference_key(reference: &str) -> Option<&str> {
+    if let Some(key) = reference
+        .strip_prefix("vault://")
+        .or_else(|| reference.strip_prefix("file://"))
+    {
+        return Some(key);
+    }
+    let key = reference.strip_prefix("secret://")?;
+    Some(
+        key.strip_prefix("vault/")
+            .or_else(|| key.strip_prefix("file/"))
+            .unwrap_or(key),
+    )
+}
+
+/// Resolve a secret reference (`vault://`, `file://`, `secret://`) to its
+/// actual value. Literal values are returned as-is.
 #[cfg(feature = "http-input")]
 async fn resolve_secret_reference(
     secret_store: &dyn SecretStore,
     reference: &str,
 ) -> Result<String, RuntimeError> {
-    if reference.starts_with("vault://") || reference.starts_with("file://") {
-        // Extract the key from the reference
-        let key = reference.split("://").nth(1).ok_or_else(|| {
-            RuntimeError::Configuration(crate::types::ConfigError::Invalid(
-                "Invalid secret reference format".to_string(),
-            ))
-        })?;
+    if let Some(key) = secret_reference_key(reference) {
+        if key.is_empty() {
+            return Err(RuntimeError::Configuration(
+                crate::types::ConfigError::Invalid("Invalid secret reference format".to_string()),
+            ));
+        }
 
         // Resolve the secret
         let secret = secret_store
@@ -1144,6 +1160,41 @@ async fn resolve_secret_reference(
         // Not a secret reference, return as-is
         Ok(reference.to_string())
     }
+}
+
+/// Resolve a configured credential that may be a literal or a secret
+/// reference, failing closed.
+///
+/// Startup is refused when a reference cannot be resolved, when a reference
+/// is used without a secret store, or when the resulting secret is empty.
+/// `field` names the configuration field for the error message; the value
+/// itself is never included.
+#[cfg(feature = "http-input")]
+async fn resolve_configured_secret(
+    secret_store: Option<&(dyn SecretStore + Send + Sync)>,
+    value: &str,
+    field: &str,
+) -> Result<String, RuntimeError> {
+    let invalid =
+        |reason: String| RuntimeError::Configuration(crate::types::ConfigError::Invalid(reason));
+    let resolved = if secret_reference_key(value).is_some() {
+        let store = secret_store.ok_or_else(|| {
+            invalid(format!(
+                "{field} is a secret reference but no secret store is configured"
+            ))
+        })?;
+        resolve_secret_reference(store, value).await.map_err(|e| {
+            invalid(format!(
+                "{field} secret reference could not be resolved: {e}"
+            ))
+        })?
+    } else {
+        value.to_string()
+    };
+    if resolved.trim().is_empty() {
+        return Err(invalid(format!("{field} must not be empty")));
+    }
+    Ok(resolved)
 }
 
 /// Create a function to start the HTTP input server
@@ -1379,6 +1430,99 @@ type = "object"
             }
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
+    }
+
+    /// Minimal in-memory secret store for reference-resolution tests.
+    struct MapSecretStore(std::collections::HashMap<String, String>);
+
+    #[async_trait::async_trait]
+    impl SecretStore for MapSecretStore {
+        async fn get_secret(
+            &self,
+            key: &str,
+        ) -> Result<crate::secrets::Secret, crate::secrets::SecretError> {
+            self.0
+                .get(key)
+                .map(|v| crate::secrets::Secret::new(key.to_string(), v.clone()))
+                .ok_or_else(|| crate::secrets::SecretError::NotFound {
+                    key: key.to_string(),
+                })
+        }
+
+        async fn list_secrets(&self) -> Result<Vec<String>, crate::secrets::SecretError> {
+            Ok(self.0.keys().cloned().collect())
+        }
+    }
+
+    #[test]
+    fn secret_reference_forms_are_recognized() {
+        assert_eq!(secret_reference_key("vault://hook"), Some("hook"));
+        assert_eq!(secret_reference_key("file://hook"), Some("hook"));
+        assert_eq!(secret_reference_key("secret://hook"), Some("hook"));
+        assert_eq!(secret_reference_key("secret://vault/hook"), Some("hook"));
+        assert_eq!(secret_reference_key("secret://file/hook"), Some("hook"));
+        assert_eq!(secret_reference_key("Bearer literal"), None);
+    }
+
+    #[tokio::test]
+    async fn unresolvable_or_empty_secrets_fail_closed() {
+        let store = MapSecretStore(
+            [
+                ("hook".to_string(), "resolved-value".to_string()),
+                ("blank".to_string(), "  ".to_string()),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let store: &(dyn SecretStore + Send + Sync) = &store;
+
+        // Literals pass through; references resolve through the store.
+        assert_eq!(
+            resolve_configured_secret(None, "literal", "f")
+                .await
+                .unwrap(),
+            "literal"
+        );
+        for reference in ["vault://hook", "file://hook", "secret://vault/hook"] {
+            assert_eq!(
+                resolve_configured_secret(Some(store), reference, "f")
+                    .await
+                    .unwrap(),
+                "resolved-value"
+            );
+        }
+
+        // A reference is never used as the secret itself.
+        for reference in ["vault://hook", "file://hook", "secret://vault/hook"] {
+            assert!(resolve_configured_secret(None, reference, "f")
+                .await
+                .is_err());
+        }
+        assert!(
+            resolve_configured_secret(Some(store), "vault://missing", "f")
+                .await
+                .is_err()
+        );
+        assert!(resolve_configured_secret(Some(store), "secret://", "f")
+            .await
+            .is_err());
+
+        // Empty secrets are refused, literal or resolved.
+        assert!(resolve_configured_secret(None, "", "f").await.is_err());
+        assert!(resolve_configured_secret(Some(store), "vault://blank", "f")
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn start_refuses_an_unresolvable_webhook_secret_reference() {
+        let mut config = test_config(0);
+        config.webhook_verify = Some(crate::http_input::config::WebhookVerifyConfig {
+            provider: "github".to_string(),
+            secret: "secret://vault/github-webhook-secret".to_string(),
+        });
+        let result = HttpInputServer::new(config).start().await;
+        assert!(matches!(result, Err(RuntimeError::Configuration(_))));
     }
 
     fn test_config(port: u16) -> HttpInputConfig {

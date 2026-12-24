@@ -107,11 +107,24 @@ pub async fn run(matches: &ArgMatches) {
         .unwrap_or_default();
     let http_audit = matches.get_flag("http-audit");
     let serve_agents_md = matches.get_flag("serve-agents-md");
-    let insecure_allow_all = matches.get_flag("insecure-allow-all")
-        || std::env::var("SYMBI_INSECURE_ALLOW_ALL").as_deref() == Ok("1");
+    // The permissive gate is refused outright when SYMBIONT_ENV=production.
+    let insecure_allow_all = symbi_runtime::reasoning::governed::resolve_insecure_allow_all(
+        matches.get_flag("insecure-allow-all")
+            || std::env::var("SYMBI_INSECURE_ALLOW_ALL").as_deref() == Ok("1"),
+        symbi_runtime::env::current(),
+    )
+    .unwrap_or_else(|error| {
+        eprintln!("✗ {error}");
+        std::process::exit(1);
+    });
     let preset = matches.get_one::<String>("preset");
-    let slack_token = matches.get_one::<String>("slack-token");
-    let slack_signing_secret = matches.get_one::<String>("slack-signing-secret");
+    // Adapter secrets accept the same `env:VAR` form as `--http.token`, so
+    // they need not appear on the command line (and in the process list).
+    let slack_token = resolve_optional_secret_arg(matches, "slack-token", "--slack.token");
+    let slack_token = slack_token.as_ref();
+    let slack_signing_secret =
+        resolve_optional_secret_arg(matches, "slack-signing-secret", "--slack.signing-secret");
+    let slack_signing_secret = slack_signing_secret.as_ref();
     let slack_port = matches
         .get_one::<String>("slack-port")
         .expect("slack-port has default value");
@@ -120,7 +133,9 @@ pub async fn run(matches: &ArgMatches) {
     // Teams flags (enterprise)
     let teams_tenant_id = matches.get_one::<String>("teams-tenant-id");
     let teams_client_id = matches.get_one::<String>("teams-client-id");
-    let teams_client_secret = matches.get_one::<String>("teams-client-secret");
+    let teams_client_secret =
+        resolve_optional_secret_arg(matches, "teams-client-secret", "--teams.client-secret");
+    let teams_client_secret = teams_client_secret.as_ref();
     let teams_bot_id = matches.get_one::<String>("teams-bot-id");
     let teams_port = matches
         .get_one::<String>("teams-port")
@@ -129,8 +144,11 @@ pub async fn run(matches: &ArgMatches) {
 
     // Mattermost flags (enterprise)
     let mm_server_url = matches.get_one::<String>("mm-server-url");
-    let mm_token = matches.get_one::<String>("mm-token");
-    let mm_webhook_secret = matches.get_one::<String>("mm-webhook-secret");
+    let mm_token = resolve_optional_secret_arg(matches, "mm-token", "--mm.token");
+    let mm_token = mm_token.as_ref();
+    let mm_webhook_secret =
+        resolve_optional_secret_arg(matches, "mm-webhook-secret", "--mm.webhook-secret");
+    let mm_webhook_secret = mm_webhook_secret.as_ref();
     let mm_port = matches
         .get_one::<String>("mm-port")
         .expect("mm-port has default value");
@@ -200,7 +218,7 @@ pub async fn run(matches: &ArgMatches) {
     // Display clear auth info at startup
     let api_token_source = if matches.contains_id("api-keys-file") {
         "API key store"
-    } else if std::env::var("SYMBIONT_API_TOKEN").is_ok() {
+    } else if std::env::var("SYMBIONT_API_TOKEN").is_ok_and(|t| !t.trim().is_empty()) {
         "SYMBIONT_API_TOKEN env var"
     } else {
         "none (unauthenticated)"
@@ -255,10 +273,14 @@ pub async fn run(matches: &ArgMatches) {
 
     if !cors_origins.is_empty() {
         if cors_origins.iter().any(|o| o == "*") {
-            println!("→ CORS enabled with wildcard origin (not recommended for production)");
-        } else {
-            println!("→ CORS enabled for origins: {}", cors_origins.join(", "));
+            // The HTTP input server refuses a wildcard origin at start; say so
+            // up front instead of announcing a configuration that cannot run.
+            eprintln!(
+                "✗ --http.cors-origins: the wildcard '*' is not permitted; list explicit origins"
+            );
+            std::process::exit(1);
         }
+        println!("→ CORS enabled for origins: {}", cors_origins.join(", "));
     }
 
     if http_audit {
@@ -266,11 +288,9 @@ pub async fn run(matches: &ArgMatches) {
     }
 
     println!("\n📝 Next steps:");
-    // Show the variable, not its value, when the token came from the environment.
-    let token_hint = match http_token.and_then(|token| token.strip_prefix("env:")) {
-        Some(variable) => format!("${}", variable),
-        None => auth_token.clone(),
-    };
+    // Never echo a secret on stdout: show the variable that holds the token,
+    // or a placeholder for the caller to fill in.
+    let token_hint = webhook_token_hint(http_token.map(String::as_str));
     println!("  • Test webhook: curl -H \"Authorization: Bearer {}\" http://localhost:{}/webhook -d '{{\"test\":true}}'", token_hint, http_port);
     println!("  • View status: symbi status");
     println!("  • View logs: symbi logs -f");
@@ -563,7 +583,7 @@ pub async fn run(matches: &ArgMatches) {
                 workspace_id: None,
                 channels: Vec::new(),
                 webhook_port: slack_port_num,
-                bind_address: "0.0.0.0".to_string(),
+                bind_address: http_bind.clone(),
                 default_agent: default_agent.clone(),
             };
 
@@ -575,7 +595,10 @@ pub async fn run(matches: &ArgMatches) {
 
             match manager.register_adapter(channel_config).await {
                 Ok(()) => {
-                    println!("✓ Slack adapter started on :{}", slack_port_num);
+                    println!(
+                        "✓ Slack adapter started on {}:{}",
+                        http_bind, slack_port_num
+                    );
                     if let Some(ref agent) = default_agent {
                         println!("→ Default Slack agent: {}", agent);
                     }
@@ -633,7 +656,7 @@ pub async fn run(matches: &ArgMatches) {
                 bot_id: teams_bot_id.cloned().unwrap_or_default(),
                 webhook_url: None,
                 webhook_port: teams_port_num,
-                bind_address: "0.0.0.0".to_string(),
+                bind_address: http_bind.clone(),
                 default_agent: default_agent.clone(),
                 skip_jwks_verification: false,
             };
@@ -646,7 +669,10 @@ pub async fn run(matches: &ArgMatches) {
 
             match manager.register_adapter(channel_config).await {
                 Ok(()) => {
-                    println!("✓ Teams adapter started on :{}", teams_port_num);
+                    println!(
+                        "✓ Teams adapter started on {}:{}",
+                        http_bind, teams_port_num
+                    );
                     if let Some(ref agent) = default_agent {
                         println!("→ Default Teams agent: {}", agent);
                     }
@@ -675,6 +701,16 @@ pub async fn run(matches: &ArgMatches) {
                 }
             };
 
+            // Every inbound webhook can invoke an agent, so the shared token
+            // Mattermost sends with it is mandatory.
+            let webhook_secret = match mm_webhook_secret {
+                Some(s) if !s.trim().is_empty() => s.clone(),
+                _ => {
+                    eprintln!("✗ --mm.webhook-secret is required when using Mattermost adapter");
+                    return;
+                }
+            };
+
             let mm_port_num = match mm_port.parse::<u16>() {
                 Ok(p) => p,
                 Err(e) => {
@@ -692,11 +728,11 @@ pub async fn run(matches: &ArgMatches) {
             let mm_config = MattermostConfig {
                 server_url: server_url.clone(),
                 bot_token,
-                webhook_secret: mm_webhook_secret.cloned(),
+                webhook_secret: Some(webhook_secret),
                 team_id: None,
                 channels: Vec::new(),
                 webhook_port: mm_port_num,
-                bind_address: "0.0.0.0".to_string(),
+                bind_address: http_bind.clone(),
                 default_agent: default_agent.clone(),
             };
 
@@ -708,7 +744,10 @@ pub async fn run(matches: &ArgMatches) {
 
             match manager.register_adapter(channel_config).await {
                 Ok(()) => {
-                    println!("✓ Mattermost adapter started on :{}", mm_port_num);
+                    println!(
+                        "✓ Mattermost adapter started on {}:{}",
+                        http_bind, mm_port_num
+                    );
                     if let Some(ref agent) = default_agent {
                         println!("→ Default Mattermost agent: {}", agent);
                     }
@@ -857,29 +896,84 @@ pub async fn run(matches: &ArgMatches) {
     }
 }
 
-/// Generate a cryptographically secure random token
 /// Resolve the `--http.token` value: `env:VAR` names the environment variable
 /// that holds the token; anything else is the token itself.
 fn resolve_http_token(raw: &str) -> Result<String, String> {
+    resolve_secret_arg("--http.token", raw)
+}
+
+/// Resolve a secret-carrying flag value: `env:VAR` names the environment
+/// variable that holds the secret; anything else is the secret itself.
+fn resolve_secret_arg(flag: &str, raw: &str) -> Result<String, String> {
     let Some(variable) = raw.strip_prefix("env:") else {
         return Ok(raw.to_string());
     };
     match std::env::var(variable) {
         Ok(value) if !value.is_empty() => Ok(value),
         _ => Err(format!(
-            "--http.token env:{variable}: environment variable {variable:?} is not set or is empty"
+            "{flag} env:{variable}: environment variable {variable:?} is not set or is empty"
         )),
     }
 }
 
-fn generate_secure_token() -> String {
-    use std::io::Read;
-    let mut bytes = [0u8; 24];
-    if let Ok(mut f) = std::fs::File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut bytes);
+/// Read an optional secret flag and resolve its `env:VAR` form, exiting with
+/// an error when the named variable is missing or empty.
+fn resolve_optional_secret_arg(matches: &ArgMatches, id: &str, flag: &str) -> Option<String> {
+    let raw = matches.get_one::<String>(id)?;
+    match resolve_secret_arg(flag, raw) {
+        Ok(resolved) => Some(resolved),
+        Err(message) => {
+            eprintln!("✗ {}", message);
+            std::process::exit(1);
+        }
     }
-    let encoded: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
-    format!("symbi_dev_{}", encoded)
+}
+
+/// What to show in place of the bearer token in the startup curl hint. The
+/// token itself, user-supplied or generated, is never printed on stdout.
+fn webhook_token_hint(http_token_arg: Option<&str>) -> String {
+    match http_token_arg.and_then(|token| token.strip_prefix("env:")) {
+        Some(variable) => format!("${}", variable),
+        None => "$SYMBI_TOKEN".to_string(),
+    }
+}
+
+/// 32 bytes from the operating system RNG.
+///
+/// The root crate has no RNG dependency of its own, so this goes through the
+/// runtime's key generator (which draws 32 bytes from the OS RNG) and hashes
+/// the result back into raw bytes. There is no fallback: if the OS RNG is
+/// unavailable the process aborts rather than emit a predictable secret.
+pub(super) fn os_random_32() -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let key = symbi_runtime::crypto::KeyUtils::new().generate_key();
+    Sha256::digest(key.as_bytes()).into()
+}
+
+/// Generate a cryptographically secure random token
+fn generate_secure_token() -> String {
+    let bytes = os_random_32();
+    format!("symbi_dev_{}", hex::encode(&bytes[..24]))
+}
+
+/// Write `contents` to `path`, readable and writable by the owner only.
+fn write_private_file(path: &Path, contents: &str) -> Result<(), std::io::Error> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    // `mode` only applies when the file is created; tighten a pre-existing one.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(contents.as_bytes())
 }
 
 fn create_quick_config(http_token: Option<&str>) -> Result<String, std::io::Error> {
@@ -924,7 +1018,8 @@ format = "pretty"
         token
     );
 
-    fs::write("symbi.quick.toml", &config)?;
+    // The file holds the bearer token; keep it private to the owner.
+    write_private_file(Path::new("symbi.quick.toml"), &config)?;
     Ok(token)
 }
 
@@ -1139,7 +1234,67 @@ fn scan_agents_directory() -> Vec<String> {
 
 #[cfg(test)]
 mod http_token_tests {
-    use super::resolve_http_token;
+    use super::{
+        generate_secure_token, resolve_http_token, resolve_secret_arg, webhook_token_hint,
+        write_private_file,
+    };
+
+    #[test]
+    fn adapter_secret_flags_accept_the_env_form() {
+        std::env::set_var("SYMBI_TEST_ADAPTER_SECRET_SET", "from-environment");
+        assert_eq!(
+            resolve_secret_arg("--mm.webhook-secret", "env:SYMBI_TEST_ADAPTER_SECRET_SET"),
+            Ok("from-environment".into())
+        );
+        assert_eq!(
+            resolve_secret_arg("--slack.token", "literal-value"),
+            Ok("literal-value".into())
+        );
+        let missing = resolve_secret_arg("--slack.token", "env:SYMBI_TEST_ADAPTER_SECRET_MISSING")
+            .unwrap_err();
+        assert!(missing.contains("--slack.token"));
+        assert!(missing.contains("SYMBI_TEST_ADAPTER_SECRET_MISSING"));
+    }
+
+    #[test]
+    fn curl_hint_never_contains_the_token() {
+        assert_eq!(webhook_token_hint(None), "$SYMBI_TOKEN");
+        assert_eq!(webhook_token_hint(Some("s3cret-value")), "$SYMBI_TOKEN");
+        assert_eq!(webhook_token_hint(Some("env:MY_TOKEN")), "$MY_TOKEN");
+    }
+
+    #[test]
+    fn generated_tokens_are_random_and_never_constant() {
+        let first = generate_secure_token();
+        let second = generate_secure_token();
+        let hex = first.strip_prefix("symbi_dev_").unwrap();
+        assert_eq!(hex.len(), 48);
+        assert!(hex.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(hex, "0".repeat(48));
+        assert_ne!(first, second);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn quick_config_is_written_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("symbi.quick.toml");
+
+        write_private_file(&path, "dev_token = \"x\"\n").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        // A pre-existing world-readable file is tightened too.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private_file(&path, "dev_token = \"y\"\n").unwrap();
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "dev_token = \"y\"\n"
+        );
+    }
 
     #[test]
     fn literal_token_is_used_as_given() {

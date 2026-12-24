@@ -93,8 +93,15 @@ async fn handle_interaction(
     let action = &actions[0];
     let action_id = action["action_id"].as_str().unwrap_or("");
     let value = action["value"].as_str().unwrap_or("");
-    let user_id = payload["user"]["id"].as_str().unwrap_or("unknown");
-    let message_ts = payload["message"]["ts"].as_str().unwrap_or("");
+    // A callback without a user cannot be attributed to an approver.
+    let user_id = match payload["user"]["id"].as_str() {
+        Some(id) if !id.is_empty() => id,
+        _ => {
+            tracing::warn!("Slack interaction has no user id; refused");
+            return StatusCode::FORBIDDEN;
+        }
+    };
+    let (channel_id, message_ts) = callback_origin(&payload);
 
     let request_id = match Uuid::parse_str(value) {
         Ok(id) => id,
@@ -104,12 +111,29 @@ async fn handle_interaction(
         }
     };
 
-    state
+    if state
         .relay
-        .handle_callback(request_id, action_id, user_id, message_ts)
-        .await;
+        .handle_callback(request_id, action_id, user_id, channel_id, message_ts)
+        .await
+    {
+        StatusCode::OK
+    } else {
+        StatusCode::FORBIDDEN
+    }
+}
 
-    StatusCode::OK
+/// Channel id and message timestamp the interaction came from. Empty strings
+/// when absent, which never match a posted message.
+fn callback_origin(payload: &serde_json::Value) -> (&str, &str) {
+    let channel_id = payload["channel"]["id"]
+        .as_str()
+        .or_else(|| payload["container"]["channel_id"].as_str())
+        .unwrap_or("");
+    let message_ts = payload["message"]["ts"]
+        .as_str()
+        .or_else(|| payload["container"]["message_ts"].as_str())
+        .unwrap_or("");
+    (channel_id, message_ts)
 }
 
 /// Verify a Slack request signature using HMAC-SHA256.
@@ -157,12 +181,15 @@ fn verify_signature(signing_secret: &str, timestamp: &str, body: &str, expected:
 }
 
 /// Start the Slack callback HTTP server.
+///
+/// Binds the address from the relay's configuration, `127.0.0.1` unless
+/// `callback_bind` says otherwise.
 pub async fn serve_slack_callbacks(
     relay: Arc<SlackApprovalRelay>,
     port: u16,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let addr = std::net::SocketAddr::new(relay.callback_bind(), port);
     let app = slack_callback_router(relay);
-    let addr = std::net::SocketAddr::from(([0, 0, 0, 0], port));
     tracing::info!("Slack callback server listening on {addr}");
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -217,6 +244,66 @@ mod tests {
         let expected = format!("v0={}", hex::encode(mac.finalize().into_bytes()));
         // Even with a valid HMAC, the request must be rejected as stale.
         assert!(!verify_signature(secret, stale_ts, body, &expected));
+    }
+
+    #[test]
+    fn callback_origin_reads_channel_and_message() {
+        let payload = serde_json::json!({
+            "channel": {"id": "C123"},
+            "message": {"ts": "111.222"},
+        });
+        assert_eq!(callback_origin(&payload), ("C123", "111.222"));
+
+        let payload = serde_json::json!({
+            "container": {"channel_id": "C456", "message_ts": "333.444"},
+        });
+        assert_eq!(callback_origin(&payload), ("C456", "333.444"));
+
+        assert_eq!(callback_origin(&serde_json::json!({})), ("", ""));
+    }
+
+    fn signed_request(secret: &str, payload: &serde_json::Value) -> (HeaderMap, Bytes) {
+        let body = format!("payload={}", urlencoding::encode(&payload.to_string()));
+        let timestamp = chrono::Utc::now().timestamp().to_string();
+        let mut mac = HmacSha256::new_from_slice(secret.as_bytes()).unwrap();
+        mac.update(format!("v0:{timestamp}:{body}").as_bytes());
+        let signature = format!("v0={}", hex::encode(mac.finalize().into_bytes()));
+
+        let mut headers = HeaderMap::new();
+        headers.insert("x-slack-request-timestamp", timestamp.parse().unwrap());
+        headers.insert("x-slack-signature", signature.parse().unwrap());
+        (headers, Bytes::from(body))
+    }
+
+    #[tokio::test]
+    async fn signed_interaction_without_user_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let audit = Arc::new(crate::audit::ApprovalAuditLogger::new(
+            dir.path().join("audit.jsonl"),
+        ));
+        let secret = "test-secret";
+        let relay = Arc::new(SlackApprovalRelay::new(
+            crate::config::ResolvedSlackConfig {
+                bot_token: "xoxb-test".into(),
+                signing_secret: secret.into(),
+                channel_id: "C123".into(),
+                callback_port: 3456,
+                callback_bind: std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+                approver_user_ids: vec!["U_APPROVER".into()],
+            },
+            audit,
+        ));
+
+        let payload = serde_json::json!({
+            "actions": [{"action_id": "approve", "value": Uuid::new_v4().to_string()}],
+            "channel": {"id": "C123"},
+            "message": {"ts": "111.222"},
+        });
+        let (headers, body) = signed_request(secret, &payload);
+        let response = handle_interaction(State(AppState { relay }), headers, body)
+            .await
+            .into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     #[test]

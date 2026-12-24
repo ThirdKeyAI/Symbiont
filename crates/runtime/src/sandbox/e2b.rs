@@ -6,6 +6,38 @@ use super::{ExecutionResult, SandboxRunner};
 use async_trait::async_trait;
 use std::collections::HashMap;
 
+/// Largest E2B response body retained, matching the output cap of the other
+/// tiers. The service is remote, so its response size is not trusted.
+const MAX_RESPONSE_BYTES: usize = 10 * 1024 * 1024;
+
+/// Append one response chunk, refusing to grow the body past `limit`.
+fn append_bounded(body: &mut Vec<u8>, chunk: &[u8], limit: usize) -> anyhow::Result<()> {
+    if body.len().saturating_add(chunk.len()) > limit {
+        anyhow::bail!("E2B response exceeds {} bytes", limit);
+    }
+    body.extend_from_slice(chunk);
+    Ok(())
+}
+
+/// Read a response body chunk by chunk, holding at most `limit` bytes.
+async fn read_bounded(mut response: reqwest::Response, limit: usize) -> anyhow::Result<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        anyhow::bail!("E2B response exceeds {} bytes", limit);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to read E2B response: {}", e))?
+    {
+        append_bounded(&mut body, &chunk, limit)?;
+    }
+    Ok(body)
+}
+
 /// E2B sandbox implementation for cloud-based code execution
 #[derive(Debug, Clone)]
 pub struct E2BSandbox {
@@ -127,7 +159,10 @@ impl SandboxRunner for E2BSandbox {
         let status_code = response.status();
 
         if !status_code.is_success() {
-            let error_text = response.text().await.unwrap_or_default();
+            let error_text = read_bounded(response, MAX_RESPONSE_BYTES)
+                .await
+                .map(|body| String::from_utf8_lossy(&body).into_owned())
+                .unwrap_or_default();
             return Err(anyhow::anyhow!(
                 "E2B execution failed with status {}: {}",
                 status_code,
@@ -136,9 +171,8 @@ impl SandboxRunner for E2BSandbox {
         }
 
         // Parse response
-        let response_json: serde_json::Value = response
-            .json()
-            .await
+        let body = read_bounded(response, MAX_RESPONSE_BYTES).await?;
+        let response_json: serde_json::Value = serde_json::from_slice(&body)
             .map_err(|e| anyhow::anyhow!("Failed to parse E2B response: {}", e))?;
 
         // Extract execution results
@@ -218,6 +252,16 @@ mod tests {
         assert!(E2BSandbox::validate_endpoint("http://169.254.169.254").is_err());
         // Rejected: unparseable.
         assert!(E2BSandbox::validate_endpoint("not a url").is_err());
+    }
+
+    #[test]
+    fn response_body_is_bounded() {
+        let mut body = Vec::new();
+        append_bounded(&mut body, b"abcd", 8).unwrap();
+        append_bounded(&mut body, b"efgh", 8).unwrap();
+        assert!(append_bounded(&mut body, b"i", 8).is_err());
+        assert_eq!(body, b"abcdefgh");
+        assert_eq!(MAX_RESPONSE_BYTES, 10 * 1024 * 1024);
     }
 
     #[tokio::test]

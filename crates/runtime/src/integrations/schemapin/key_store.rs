@@ -225,43 +225,72 @@ impl LocalKeyStore {
             })?;
         }
 
-        let file = OpenOptions::new()
+        let directory = match self.config.store_path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+
+        // Serialize writers across processes on a sibling lock file. The
+        // store itself is replaced by rename, so it cannot carry the lock.
+        let mut lock_name = self
+            .config
+            .store_path
+            .file_name()
+            .map(|name| name.to_os_string())
+            .unwrap_or_default();
+        lock_name.push(".lock");
+        let lock_file = OpenOptions::new()
             .write(true)
             .create(true)
-            .truncate(true)
-            .open(&self.config.store_path)
+            .truncate(false)
+            .open(directory.join(lock_name))
             .map_err(|e| KeyStoreError::WriteFailed {
-                reason: format!("Failed to open store file for writing: {}", e),
+                reason: format!("Failed to open store lock file: {}", e),
+            })?;
+        let mut lock = fd_lock::RwLock::new(lock_file);
+        let _guard = lock.write().map_err(|e| KeyStoreError::WriteFailed {
+            reason: format!("Failed to lock store for writing: {}", e),
+        })?;
+
+        // Write a complete copy beside the store, then rename it into place.
+        // A crash or a full disk leaves the previous pins intact instead of
+        // a truncated file that would read as "nothing is pinned".
+        let mut temp =
+            tempfile::NamedTempFile::new_in(directory).map_err(|e| KeyStoreError::WriteFailed {
+                reason: format!("Failed to create temporary store file: {}", e),
             })?;
 
         // Set file permissions on Unix systems
         #[cfg(unix)]
         if let Some(permissions) = self.config.file_permissions {
             use std::os::unix::fs::PermissionsExt;
-            let mut perms = file
-                .metadata()
-                .map_err(|e| KeyStoreError::WriteFailed {
-                    reason: format!("Failed to get file metadata: {}", e),
-                })?
-                .permissions();
-            perms.set_mode(permissions);
-            fs::set_permissions(&self.config.store_path, perms).map_err(|e| {
-                KeyStoreError::PermissionDenied {
+            temp.as_file()
+                .set_permissions(fs::Permissions::from_mode(permissions))
+                .map_err(|e| KeyStoreError::PermissionDenied {
                     reason: format!("Failed to set file permissions: {}", e),
-                }
-            })?;
+                })?;
         }
 
-        let mut writer = BufWriter::new(file);
-        serde_json::to_writer_pretty(&mut writer, &*keys).map_err(|e| {
-            KeyStoreError::SerializationFailed {
-                reason: format!("Failed to serialize keys: {}", e),
-            }
-        })?;
-
-        writer.flush().map_err(|e| KeyStoreError::WriteFailed {
-            reason: format!("Failed to flush writer: {}", e),
-        })?;
+        {
+            let mut writer = BufWriter::new(temp.as_file_mut());
+            serde_json::to_writer_pretty(&mut writer, &*keys).map_err(|e| {
+                KeyStoreError::SerializationFailed {
+                    reason: format!("Failed to serialize keys: {}", e),
+                }
+            })?;
+            writer.flush().map_err(|e| KeyStoreError::WriteFailed {
+                reason: format!("Failed to flush writer: {}", e),
+            })?;
+        }
+        temp.as_file()
+            .sync_all()
+            .map_err(|e| KeyStoreError::WriteFailed {
+                reason: format!("Failed to sync store file: {}", e),
+            })?;
+        temp.persist(&self.config.store_path)
+            .map_err(|e| KeyStoreError::WriteFailed {
+                reason: format!("Failed to replace store file: {}", e),
+            })?;
 
         Ok(())
     }
@@ -526,6 +555,45 @@ mod tests {
             let retrieved_key = store.get_key("example.com").unwrap();
             assert_eq!(retrieved_key.identifier, "example.com");
         }
+    }
+
+    #[test]
+    fn test_save_replaces_store_atomically() {
+        let temp_dir = TempDir::new().unwrap();
+        let store_path = temp_dir.path().join("test_keys.json");
+        let config = KeyStoreConfig {
+            store_path: store_path.clone(),
+            create_if_missing: true,
+            file_permissions: Some(0o600),
+            closed_world: false,
+        };
+        let store = LocalKeyStore::with_config(config.clone()).unwrap();
+        store.pin_key(create_test_key("first.example")).unwrap();
+        store.pin_key(create_test_key("second.example")).unwrap();
+
+        // Only the store and its lock file remain: no temporary file is
+        // left behind, and the store on disk is a complete document.
+        let mut names: Vec<String> = fs::read_dir(temp_dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["test_keys.json", "test_keys.json.lock"]);
+        let on_disk: HashMap<String, PinnedKey> =
+            serde_json::from_slice(&fs::read(&store_path).unwrap()).unwrap();
+        assert_eq!(on_disk.len(), 2);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&store_path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+
+        // A second instance sees the complete store.
+        let reopened = LocalKeyStore::with_config(config).unwrap();
+        assert!(reopened.has_key("first.example").unwrap());
+        assert!(reopened.has_key("second.example").unwrap());
     }
 
     #[test]

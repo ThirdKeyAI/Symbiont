@@ -129,7 +129,9 @@ mod linux {
         }
         resolve(path, &HashMap::new())?;
         anyhow::ensure!(
-            !path.split('/').any(|s| matches!(s, ".git" | ".symbiont")),
+            !path
+                .split('/')
+                .any(|s| matches!(s, ".git" | ".symbiont" | ".symbi")),
             "workspace control directories are unavailable"
         );
         Ok(())
@@ -233,7 +235,7 @@ mod linux {
                             .context("invalid mount encoding")?;
                         if relative
                             .split('/')
-                            .any(|name| matches!(name, ".git" | ".symbiont" | "target"))
+                            .any(|name| matches!(name, ".git" | ".symbiont" | ".symbi" | "target"))
                         {
                             continue;
                         }
@@ -376,7 +378,7 @@ mod linux {
                         self.skipped += 1;
                         continue;
                     };
-                    if matches!(name, ".git" | ".symbiont" | "target") {
+                    if matches!(name, ".git" | ".symbiont" | ".symbi" | "target") {
                         self.skipped += 1;
                         continue;
                     }

@@ -24,7 +24,9 @@ pub struct HttpInputConfig {
     /// Default agent to invoke for all requests (can be overridden by routing rules)
     pub agent: AgentId,
 
-    /// Optional static token for bearer authorization
+    /// Optional static token for bearer authorization. May be a secret
+    /// reference (`vault://<key>`, `file://<key>` or `secret://<key>`);
+    /// startup fails when a reference cannot be resolved or the value is empty.
     pub auth_header: Option<String>,
 
     /// Optional JWT public key path for JWT-based auth
@@ -51,7 +53,8 @@ pub struct HttpInputConfig {
     /// Optional headers to inject into agent input context
     pub forward_headers: Vec<String>,
 
-    /// Optional CORS origin allow-list (empty = CORS disabled, `["*"]` = permissive)
+    /// Optional CORS origin allow-list of explicit origins (empty = CORS
+    /// disabled). The wildcard `"*"` is rejected at startup.
     pub cors_origins: Vec<String>,
 
     /// Enable structured audit logging of all received events
@@ -125,7 +128,12 @@ pub struct ResponseControlConfig {
 pub struct WebhookVerifyConfig {
     /// Provider preset (github, stripe, slack, custom).
     pub provider: String,
-    /// Secret for signature verification (can be a secret:// reference).
+    /// Secret for signature verification. Either a literal or a secret-store
+    /// reference: `vault://<key>`, `file://<key>` or `secret://<key>` (a
+    /// leading `vault/` or `file/` segment after `secret://` is a backend
+    /// hint, e.g. `secret://vault/github-webhook-secret`). Startup fails when
+    /// a reference cannot be resolved, when no secret store is configured for
+    /// a reference, or when the secret is empty.
     pub secret: String,
 }
 

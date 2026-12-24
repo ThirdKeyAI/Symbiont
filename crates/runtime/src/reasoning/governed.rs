@@ -47,11 +47,59 @@ pub struct GateOptions {
     pub escalation: Option<(Arc<EscalationQueue>, EscalationGateConfig)>,
 }
 
+/// Environment variable that opts into the permissive dev gate.
+pub const INSECURE_ALLOW_ALL_ENV: &str = "SYMBI_INSECURE_ALLOW_ALL";
+
+/// Decide whether a requested permissive gate may be honored in the given
+/// deployment environment.
+///
+/// Returns `Ok(false)` when it was not requested, `Ok(true)` when it was
+/// requested outside production, and `Err` when it was requested in
+/// production or the environment could not be determined. Callers must treat
+/// `Err` as "refuse to start".
+pub fn resolve_insecure_allow_all(
+    requested: bool,
+    environment: Result<crate::env::Environment, crate::env::EnvError>,
+) -> Result<bool, String> {
+    if !requested {
+        return Ok(false);
+    }
+    match environment {
+        Ok(environment) if environment.is_production() => Err(format!(
+            "{INSECURE_ALLOW_ALL_ENV}=1 is not permitted when SYMBIONT_ENV=production; \
+             unset it and configure Cedar policies instead"
+        )),
+        Ok(_) => Ok(true),
+        Err(error) => Err(format!(
+            "{INSECURE_ALLOW_ALL_ENV}=1 refused because the environment could not be determined: {error}"
+        )),
+    }
+}
+
+/// Read `SYMBI_INSECURE_ALLOW_ALL` from the process environment and refuse it
+/// in production. Every entry point that honors the variable should go
+/// through this helper so they all agree.
+pub fn insecure_allow_all_from_env() -> Result<bool, String> {
+    let requested = std::env::var(INSECURE_ALLOW_ALL_ENV).as_deref() == Ok("1");
+    resolve_insecure_allow_all(requested, crate::env::current())
+}
+
 /// The ladder: permissive (only when explicitly opted into) -> Cedar from
 /// `policies_dir` -> fail-closed default. Optionally wrapped in
 /// [`EscalationGate`] when `opts.escalation` is set.
 pub async fn governed_gate(opts: GateOptions) -> Arc<dyn ReasoningPolicyGate> {
-    let gate: Arc<dyn ReasoningPolicyGate> = if opts.insecure_allow_all {
+    // Defense in depth: callers are expected to refuse to start through
+    // `insecure_allow_all_from_env`, but the permissive gate is never built
+    // in production even if one of them forgets.
+    let insecure_allow_all =
+        match resolve_insecure_allow_all(opts.insecure_allow_all, crate::env::current()) {
+            Ok(allowed) => allowed,
+            Err(error) => {
+                tracing::error!("policy gate: ignoring permissive opt-in: {error}");
+                false
+            }
+        };
+    let gate: Arc<dyn ReasoningPolicyGate> = if insecure_allow_all {
         Arc::new(DefaultPolicyGate::permissive_for_dev_only())
     } else if let Some(cedar_gate) =
         try_wire_cedar_policy_gate(&opts.policies_dir, opts.surface.as_deref()).await
@@ -618,6 +666,34 @@ mod tests {
                 "surface: None must load no subdirectory, but {scoped} was {decision:?}"
             );
         }
+    }
+
+    #[test]
+    fn insecure_allow_all_is_refused_in_production() {
+        use crate::env::{EnvError, Environment};
+
+        assert_eq!(
+            resolve_insecure_allow_all(false, Ok(Environment::Production)),
+            Ok(false)
+        );
+        assert_eq!(
+            resolve_insecure_allow_all(true, Ok(Environment::Development)),
+            Ok(true)
+        );
+        assert_eq!(
+            resolve_insecure_allow_all(true, Ok(Environment::Test)),
+            Ok(true)
+        );
+        let refused = resolve_insecure_allow_all(true, Ok(Environment::Production)).unwrap_err();
+        assert!(refused.contains("production"), "{refused}");
+        // An unparseable SYMBIONT_ENV must not downgrade to development.
+        assert!(resolve_insecure_allow_all(
+            true,
+            Err(EnvError::Unknown {
+                value: "prodd".into()
+            })
+        )
+        .is_err());
     }
 
     #[tokio::test]

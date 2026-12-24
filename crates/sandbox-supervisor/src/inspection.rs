@@ -132,6 +132,7 @@ mod local {
                     Phase::Creating => ("container", "creating"),
                     Phase::Created { .. } => ("container", "created"),
                     Phase::Uncertain => ("container", "uncertain"),
+                    Phase::Released { .. } => ("container", "released"),
                     Phase::VmCreating => ("firecracker", "creating"),
                     Phase::VmCreated { .. } => ("firecracker", "created"),
                 };

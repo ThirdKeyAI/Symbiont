@@ -231,7 +231,8 @@ impl CronScheduler {
     /// Build the [`ScheduleContext`] for a job about to run and evaluate it
     /// against `policy_gate`, if one is installed.
     ///
-    /// `None` (no gate installed) always evaluates to `Allow` — this method
+    /// `None` (no gate installed) evaluates to `Allow` only for jobs with no
+    /// `policy_ids`; a job that declares policies is denied — this method
     /// takes an `Option` rather than being a `&self` method so it can also be
     /// called from the tick loop's spawned task, which clones the gate out
     /// of `self` before spawning (see `start_tick_loop`) rather than
@@ -248,6 +249,16 @@ impl CronScheduler {
         job: &CronJobDefinition,
     ) -> SchedulePolicyDecision {
         let Some(gate) = policy_gate else {
+            // Fail closed: a job that names policies must not run when
+            // nothing is installed to evaluate them.
+            if let Some(policy_id) = job.policy_ids.first() {
+                return SchedulePolicyDecision::Deny {
+                    reason: "job declares schedule policies but no policy gate is installed \
+                             to evaluate them"
+                        .to_string(),
+                    policy_id: policy_id.clone(),
+                };
+            }
             return SchedulePolicyDecision::Allow;
         };
         let mut extra = HashMap::new();
@@ -997,6 +1008,28 @@ mod tests {
         let six = compute_next_run_static("0 */5 * * * *", "UTC", now);
         let seven = compute_next_run_static("0 */5 * * * * *", "UTC", now);
         assert_eq!(six, seven);
+    }
+
+    #[test]
+    fn missing_policy_gate_denies_jobs_that_declare_policies() {
+        let mut job = CronJobDefinition::new(
+            "gated".to_string(),
+            "0 * * * * *".to_string(),
+            "UTC".to_string(),
+            test_agent_config(),
+        );
+        assert!(matches!(
+            CronScheduler::evaluate_schedule_policy(None, &job),
+            SchedulePolicyDecision::Allow
+        ));
+
+        job.policy_ids.push("business_hours".to_string());
+        match CronScheduler::evaluate_schedule_policy(None, &job) {
+            SchedulePolicyDecision::Deny { policy_id, .. } => {
+                assert_eq!(policy_id, "business_hours")
+            }
+            other => panic!("expected Deny, got {:?}", other),
+        }
     }
 
     #[tokio::test]

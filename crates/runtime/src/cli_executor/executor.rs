@@ -17,8 +17,9 @@ use crate::sandbox::{
 };
 
 // These are explicit caller overrides only, never an inheritance allowlist.
+// `PATH` is deliberately absent: a caller must not choose which binary a bare
+// executable name resolves to.
 const ENV_ALLOWLIST: &[&str] = &[
-    "PATH",
     "HOME",
     "USER",
     "SHELL",
@@ -725,7 +726,27 @@ mod tests {
                 StdinStrategy::DevNull,
             ).await;
         std::env::remove_var(key);
-        assert_eq!(result.unwrap().stdout, "unset:managed:/explicit/bin");
+        assert_eq!(
+            result.unwrap().stdout,
+            "unset:managed:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        );
+    }
+
+    #[test]
+    fn caller_environment_cannot_override_path() {
+        let env = worker_environment(
+            HashMap::new(),
+            HashMap::from([
+                ("PATH".into(), "/untrusted/bin".into()),
+                ("LANG".into(), "C".into()),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            env["PATH"],
+            "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        );
+        assert_eq!(env["LANG"], "C");
     }
 
     #[tokio::test]
