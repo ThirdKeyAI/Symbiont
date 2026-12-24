@@ -6,6 +6,7 @@
 use agentpin::types::discovery::DiscoveryDocument;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -35,11 +36,18 @@ impl DiscoveryCache {
     pub fn new(cache_dir: &Path, ttl_secs: u64) -> Result<Self, AgentPinError> {
         // Cached documents carry the keys used to verify agents, so other
         // local users must not be able to read or replace them.
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
+        // Windows has no mode bits; the directory inherits the profile's ACL.
+        let mut builder = fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        builder.mode(0o700);
+        builder
             .create(cache_dir)
-            .and_then(|()| fs::set_permissions(cache_dir, fs::Permissions::from_mode(0o700)))
+            .and_then(|()| {
+                #[cfg(unix)]
+                fs::set_permissions(cache_dir, fs::Permissions::from_mode(0o700))?;
+                Ok(())
+            })
             .map_err(|e| AgentPinError::IoError {
                 reason: format!("Failed to create discovery cache directory: {}", e),
             })?;
@@ -113,16 +121,15 @@ impl DiscoveryCache {
 
         let path = self.cache_file_path(domain);
 
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|e| AgentPinError::IoError {
-                reason: format!("Failed to open cache file for writing: {}", e),
-            })?;
+        let mut options = OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&path).map_err(|e| AgentPinError::IoError {
+            reason: format!("Failed to open cache file for writing: {}", e),
+        })?;
         // `mode` only applies to a newly created file.
+        #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(|e| AgentPinError::IoError {
                 reason: format!("Failed to restrict cache file permissions: {}", e),

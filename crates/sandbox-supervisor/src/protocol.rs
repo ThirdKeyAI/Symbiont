@@ -302,6 +302,70 @@ pub fn validate_staging_ids(ids: &[uuid::Uuid]) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CgroupIdentity {
+    pub path: PathBuf,
+    pub boot_id: String,
+    pub device: u64,
+    pub inode: u64,
+}
+impl CgroupIdentity {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.path.starts_with("/sys/fs/cgroup")
+                && self.path != Path::new("/sys/fs/cgroup")
+                && self.path.components().all(|c| matches!(
+                    c,
+                    std::path::Component::RootDir | std::path::Component::Normal(_)
+                ))
+                && self.inode > 0
+                && uuid::Uuid::parse_str(&self.boot_id).is_ok(),
+            "invalid delegated cgroup identity"
+        );
+        Ok(())
+    }
+}
+
+/// A resource lease only. Executable paths and payloads stay in the runtime.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateHost {
+    pub version: u32,
+    pub implementation: String,
+    pub lease: uuid::Uuid,
+    pub resources: crate::admission::WorkerResources,
+    pub pids_limit: u32,
+    pub lifetime_ms: u64,
+    pub startup_ms: u64,
+    pub origin: Option<crate::origin::WorkerOrigin>,
+    #[serde(default)]
+    pub staging: Vec<uuid::Uuid>,
+}
+impl CreateHost {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        validate_staging_ids(&self.staging)?;
+        if let Some(origin) = &self.origin {
+            origin.validate()?;
+        }
+        self.resources.validate()?;
+        anyhow::ensure!(
+            self.version == VERSION && self.implementation == IMPLEMENTATION,
+            "unsupported delegated worker protocol or implementation"
+        );
+        anyhow::ensure!(
+            (10_000_000..=1_024_000_000_000).contains(&self.resources.cpu_nanos)
+                && self.resources.cpu_nanos.is_multiple_of(10_000)
+                && (1..=4096).contains(&self.pids_limit)
+                && (1..=86_400_000).contains(&self.lifetime_ms)
+                && self.startup_ms > 0
+                && self.startup_ms <= self.lifetime_ms,
+            "invalid delegated worker resources or lifetime"
+        );
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,69 +467,5 @@ mod tests {
         let mut changed = valid;
         changed.startup_ms = changed.lifetime_ms + 1;
         assert!(changed.validate().is_err());
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CgroupIdentity {
-    pub path: PathBuf,
-    pub boot_id: String,
-    pub device: u64,
-    pub inode: u64,
-}
-impl CgroupIdentity {
-    pub fn validate(&self) -> anyhow::Result<()> {
-        anyhow::ensure!(
-            self.path.starts_with("/sys/fs/cgroup")
-                && self.path != Path::new("/sys/fs/cgroup")
-                && self.path.components().all(|c| matches!(
-                    c,
-                    std::path::Component::RootDir | std::path::Component::Normal(_)
-                ))
-                && self.inode > 0
-                && uuid::Uuid::parse_str(&self.boot_id).is_ok(),
-            "invalid delegated cgroup identity"
-        );
-        Ok(())
-    }
-}
-
-/// A resource lease only. Executable paths and payloads stay in the runtime.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CreateHost {
-    pub version: u32,
-    pub implementation: String,
-    pub lease: uuid::Uuid,
-    pub resources: crate::admission::WorkerResources,
-    pub pids_limit: u32,
-    pub lifetime_ms: u64,
-    pub startup_ms: u64,
-    pub origin: Option<crate::origin::WorkerOrigin>,
-    #[serde(default)]
-    pub staging: Vec<uuid::Uuid>,
-}
-impl CreateHost {
-    pub fn validate(&self) -> anyhow::Result<()> {
-        validate_staging_ids(&self.staging)?;
-        if let Some(origin) = &self.origin {
-            origin.validate()?;
-        }
-        self.resources.validate()?;
-        anyhow::ensure!(
-            self.version == VERSION && self.implementation == IMPLEMENTATION,
-            "unsupported delegated worker protocol or implementation"
-        );
-        anyhow::ensure!(
-            (10_000_000..=1_024_000_000_000).contains(&self.resources.cpu_nanos)
-                && self.resources.cpu_nanos.is_multiple_of(10_000)
-                && (1..=4096).contains(&self.pids_limit)
-                && (1..=86_400_000).contains(&self.lifetime_ms)
-                && self.startup_ms > 0
-                && self.startup_ms <= self.lifetime_ms,
-            "invalid delegated worker resources or lifetime"
-        );
-        Ok(())
     }
 }

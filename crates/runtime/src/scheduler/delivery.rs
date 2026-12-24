@@ -234,13 +234,27 @@ impl DefaultDeliveryRouter {
         );
         // The directory is checked above; O_NOFOLLOW keeps the file name
         // itself from being a symlink that leads out of it.
-        match tokio::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&resolved)
+        let mut options = tokio::fs::OpenOptions::new();
+        options.create(true).append(true);
+        #[cfg(unix)]
+        options.custom_flags(libc::O_NOFOLLOW);
+        // ponytail: Windows has no O_NOFOLLOW, so check before opening; a
+        // link swapped in between still races. FILE_FLAG_OPEN_REPARSE_POINT
+        // closes that if it matters.
+        #[cfg(not(unix))]
+        if tokio::fs::symlink_metadata(&resolved)
             .await
+            .is_ok_and(|meta| meta.file_type().is_symlink())
         {
+            return DeliveryReceipt {
+                channel_description: format!("log_file:{}", path),
+                delivered_at: Utc::now(),
+                success: false,
+                status_code: None,
+                error: Some("rejected: log file is a symlink".to_string()),
+            };
+        }
+        match options.open(&resolved).await {
             Ok(mut file) => {
                 use tokio::io::AsyncWriteExt;
                 match file.write_all(line.as_bytes()).await {
