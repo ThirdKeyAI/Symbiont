@@ -21,7 +21,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && apt-get clean
 
-RUN cargo install cargo-chef --locked
+# cargo-chef 0.1.79 (2026-12-22) pulls cargo-platform 0.3.3, guppy 0.19.1 and
+# target-spec 3.8.0, which require rustc 1.91; this builder is the 1.89 MSRV
+# image. Pin the last release that builds here; lift the pin when the image
+# moves to 1.91 or later.
+RUN cargo install cargo-chef --locked --version 0.1.78
 WORKDIR /app
 
 # --- Planner: generate dependency recipe ---
